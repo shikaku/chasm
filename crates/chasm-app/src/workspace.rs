@@ -23,7 +23,7 @@ use crate::actions::draft::Readiness;
 use crate::chat::attachments::SelectedText;
 use crate::chat::launch::Prefill;
 use crate::sidebar::Mark;
-use crate::sidebar::model::{AgentRow, SidebarModel};
+use crate::sidebar::model::{AgentRow, SidebarModel, StartDir};
 
 /// An [`AutomationId`](chasm_protocol::AutomationId), as small as a session's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -488,7 +488,8 @@ pub fn target(worktree: &WorktreeRef) -> LayoutTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentIntent {
     Chat,
-    NewWorktree,
+    /// With the form of a new worktree, created from this folder.
+    NewWorktree(Option<StartDir>),
     /// Filled in with a prompt and where it starts.
     Prefill(Rc<Prefill>),
     /// With a terminal's output in its draft.
@@ -504,7 +505,7 @@ impl AgentIntent {
     /// Whether the agent starts with the model and effort last picked.
     pub fn last_picked(&self) -> bool {
         match self {
-            Self::Chat | Self::NewWorktree | Self::Attach(_) => true,
+            Self::Chat | Self::NewWorktree(_) | Self::Attach(_) => true,
             Self::Prefill(prefill) => prefill.last_picked,
             // It goes on with the session's own.
             Self::Found(_) | Self::Behind => false,
@@ -592,7 +593,7 @@ pub struct LayoutOps {
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Done,
-    OpenWorktreeForm(SessionId),
+    OpenWorktreeForm(SessionId, Option<StartDir>),
     Prefill(SessionId, Rc<Prefill>),
     Attach(SessionId, Rc<SelectedText>),
     /// Rejected. A `quiet` one only moved a selection, or a divider as it
@@ -676,9 +677,9 @@ impl LayoutOps {
 
     /// Placements whose blank chat may already be visible ahead of the result.
     pub fn worktree_form_requests(&self) -> impl Iterator<Item = ActionId> + '_ {
-        self.sent
-            .iter()
-            .filter_map(|(&id, (_, q))| (q.intent == AgentIntent::NewWorktree).then_some(id))
+        self.sent.iter().filter_map(|(&id, (_, q))| {
+            matches!(q.intent, AgentIntent::NewWorktree(_)).then_some(id)
+        })
     }
 
     /// The tab and pane the newest pane selection of `worktree` waiting
@@ -898,7 +899,7 @@ impl LayoutOps {
             } if sent.intent != AgentIntent::Chat => Some(match sent.intent {
                 AgentIntent::Prefill(prefill) => Outcome::Prefill(*session, prefill),
                 AgentIntent::Attach(text) => Outcome::Attach(*session, text),
-                AgentIntent::NewWorktree => Outcome::OpenWorktreeForm(*session),
+                AgentIntent::NewWorktree(start) => Outcome::OpenWorktreeForm(*session, start),
                 _ => Outcome::Done,
             }),
             ActResult::Done { .. } => Some(Outcome::Done),

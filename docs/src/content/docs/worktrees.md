@@ -339,6 +339,8 @@ To bring a removed worktree back, open **Recently removed** from the project's m
 
 Commit a `.chasm.yaml` file in your repository root (or inside a monorepo package directory) to share worktree setup across everyone working in the repo. When you create a worktree from a subdirectory in a monorepo, Chasm looks upward for the nearest `.chasm.yaml` and scopes file copying, hooks, and working directories to that package.
 
+In the app, that directory is the one the chat or terminal in view works in when you press `⌘N` on macOS or `Ctrl+Alt+N` on Linux, or when you open a branch or pull request. Chasm looks for the same directory in the main checkout, so a package's `.chasm.yaml` applies even if git ignores it and other worktrees don't have it.
+
 ```yaml
 worktree:
   main_branch: main

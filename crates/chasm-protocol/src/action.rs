@@ -641,7 +641,11 @@ pub enum Action {
     /// [`FetchReq::PullRequests`]: crate::FetchReq::PullRequests
     CreateWorktree {
         project: ProjectId,
-        /// Starting directory inside a checkout of this project.
+        /// The directory the worktree is created from, whose nearest
+        /// `.chasm.yaml` sets it up; the main checkout's top without one.
+        /// An absolute one must be inside a checkout of this project. A
+        /// relative one is looked for in the main checkout, and the nearest
+        /// directory above it that is there stands in for a missing one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<String>,
         name: String,

@@ -3871,6 +3871,102 @@ fn create_uses_the_starting_directory_before_side_effects() {
     );
 }
 
+/// As the app sends it, from a chat in whichever checkout has the package.
+#[test]
+fn a_relative_start_is_a_directory_of_the_main_checkout() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let package = fx.root.join("packages/api");
+    fs::create_dir_all(package.join("src")).unwrap();
+    fs::write(package.join("src/lib"), "").unwrap();
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-qm", "package"]);
+    // Only the main checkout has it.
+    fs::write(fx.root.join(".git/info/exclude"), ".chasm.yaml\n").unwrap();
+    fs::write(
+        package.join(".chasm.yaml"),
+        "worktree: {base_branch: release, hooks: {post_create: ['echo package']}}",
+    )
+    .unwrap();
+    git(&fx.root, &["branch", "release"]);
+    fs::write(fx.root.join("later"), "").unwrap();
+    git(&fx.root, &["add", "later"]);
+    git(&fx.root, &["commit", "-qm", "later"]);
+
+    // The form shows the base that the create takes.
+    for (from, shown) in [(None, "main"), (Some("packages/api"), "release")] {
+        let asked = app.fetch(FetchReq::CheckoutBranches {
+            project: fx.project.clone(),
+            start: from.map(str::to_owned),
+            ask_remotes: false,
+        });
+        let Ok(FetchBody::CheckoutBranches { base, .. }) = asked else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(base.as_deref(), Some(shown));
+    }
+
+    // The agent starts in the package.
+    let index = app.subscribe(Topic::Index {});
+    let mut action = fx.create("agent", false);
+    if let Action::CreateWorktree { start, agent, .. } = &mut action {
+        *start = Some("packages/api".into());
+        *agent = true;
+    }
+    let session = created(&app.act(action)).1.expect("its agent");
+    let cwd = fx.path("agent").join("packages/api").display().to_string();
+    app.wait("its agent in the package", |app| {
+        (index_rows(app, index).iter())
+            .any(|r| matches!(r, Row::Session(s) if s.id == session && s.cwd == cwd))
+    });
+    assert!(!fx.path("agent").join("later").exists());
+
+    let mut create = |name: &str, from: &str| {
+        let mut action = fx.create(name, false);
+        if let Action::CreateWorktree { start, .. } = &mut action {
+            *start = Some(from.to_owned());
+        }
+        app.act(action)
+    };
+    // The nearest directory above one that is gone stands in for it.
+    for (name, from) in [
+        ("here", "packages/api"),
+        ("below", "packages/api/src"),
+        ("gone", "packages/api/old/src"),
+    ] {
+        created(&create(name, from));
+        let calls = fx.calls();
+        let call = calls.last().unwrap();
+        assert_eq!(call[0], "echo package", "{from}");
+        let cwd = fx.path(name).join("packages/api").display().to_string();
+        assert_eq!(call[1], cwd, "{from}");
+    }
+    let before = fx.calls().len();
+    created(&create("top", "other/package"));
+    let top = fx.path("top").display().to_string();
+    let calls = fx.calls();
+    assert!(calls.len() > before);
+    assert!(
+        calls[before..]
+            .iter()
+            .all(|c| c[0] != "echo package" && c[1] == top)
+    );
+
+    let outside = fx.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let gone = package.join("old").display().to_string();
+    for from in [
+        "../outside",
+        "packages/../..",
+        outside.to_str().unwrap(),
+        &gone,
+    ] {
+        let failed = failure(create("refused", from));
+        assert_eq!(failed.stage, WorktreeStage::Plan, "{from}");
+    }
+    assert!(!fx.path("refused").exists());
+}
+
 const GITHUB_REMOTE: &str = "git@github.com:acme/widget.git";
 
 /// `name`'s create, for issue `number`.

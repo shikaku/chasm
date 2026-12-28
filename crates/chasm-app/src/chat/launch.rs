@@ -43,6 +43,7 @@ use crate::remote_launch::{
     CurrentFiles, LaunchChoice, LaunchPlace as CrossHostTarget, RemoteLaunchCoordinator,
     RemoteLaunchPhase, TrackedLaunch,
 };
+use crate::sidebar::model::StartDir;
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::Fetched;
@@ -270,6 +271,9 @@ pub(super) struct Launch {
     /// The issue the session was started on. It outlasts the form, which
     /// can close and open again.
     issue: Option<Issue>,
+    /// The folder the session was started from, for a new worktree to be
+    /// created from. It outlasts the form too.
+    start: Option<StartDir>,
     /// A prompt to send once chasmd has taken the choices made for it.
     held: Option<Held>,
     destination: Option<CrossHostDestination>,
@@ -327,6 +331,8 @@ pub struct KeptForm {
     pull: Option<Chosen>,
     #[serde(default)]
     existing: Option<Existing>,
+    #[serde(default)]
+    start: Option<StartDir>,
 }
 
 /// A branch that exists, checked out as it is.
@@ -549,6 +555,28 @@ impl ChatView {
             || facts.project.is_none()
             || matches!(facts.place, Some(Place::Home | Place::Folder))
             || self.turn_on_form(cx)
+    }
+
+    /// As [`Self::open_worktree_form`], for a worktree created from `start`.
+    pub fn open_worktree_form_from(
+        &mut self,
+        start: Option<StartDir>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.launch.start = start;
+        self.open_worktree_form(cx)
+    }
+
+    /// The folder a new worktree of `project` is created from: the one the
+    /// session was started from, else its own. `None` for the top.
+    pub(crate) fn start_dir(&self, project: &ProjectId) -> Option<String> {
+        let own = || {
+            let facts = self.facts.as_ref()?;
+            StartDir::of(&facts.worktree.as_ref()?.0, &facts.cwd)
+        };
+        (self.launch.start.clone().or_else(own))
+            .filter(|d| d.project == *project)
+            .map(|d| d.path)
     }
 
     /// Fills in the composer of a blank session with `prefill`, and sends
@@ -793,6 +821,7 @@ impl ChatView {
             base: new.base.read(cx).text().to_owned(),
             pull: new.pull.clone(),
             existing: new.existing.clone(),
+            start: self.launch.start.clone(),
         })
     }
 
@@ -800,6 +829,10 @@ impl ChatView {
     pub(super) fn restore_worktree_form(&mut self, cx: &mut Context<Self>) {
         if self.kept_form.is_none() {
             self.kept_form = self.failed_form(cx);
+        }
+        // Before the form opens: it asks what applies there.
+        if let Some(start) = self.kept_form.as_ref().and_then(|k| k.start.clone()) {
+            self.launch.start = Some(start);
         }
         if self.kept_form.is_none() || !self.open_worktree_form(cx) {
             return;
@@ -824,12 +857,14 @@ impl ChatView {
         if !self.form_says(&failed, cx) {
             return None;
         }
-        match failed.choice?.place {
-            CrossHostTarget::NewWorktree { base, name, .. } => Some(KeptForm {
+        let LaunchChoice { project, place, .. } = failed.choice?;
+        match place {
+            CrossHostTarget::NewWorktree { start, base, name } => Some(KeptForm {
                 branch: name.unwrap_or_default(),
                 base: base.unwrap_or_default(),
                 pull: None,
                 existing: None,
+                start: start.map(|path| StartDir { project, path }),
             }),
             _ => None,
         }
@@ -898,10 +933,12 @@ impl ChatView {
         let Some(project) = self.project_id() else {
             return;
         };
+        let start = self.start_dir(&project);
         let me = cx.weak_entity();
         let id = self.hub.update(cx, |hub, _| {
             let what = FetchReq::CheckoutBranches {
                 project,
+                start,
                 ask_remotes: false,
             };
             hub.fetch_to(what, me, Self::launch_fetched)
@@ -1546,11 +1583,17 @@ impl ChatView {
             .map(|d| d.attachments().to_vec())
             .unwrap_or_default();
         let source_host = self.host_id(cx);
-        let Some(dest) = self.destination(cx) else {
+        let Some(mut dest) = self.destination(cx) else {
             self.launch.remote_error = Some("Choose where to run this first.".to_owned());
             cx.notify();
             return true;
         };
+        // Another machine's checkouts needn't have the folder.
+        if dest.host == source_host
+            && let CrossHostTarget::NewWorktree { start, .. } = &mut dest.target
+        {
+            *start = self.start_dir(&dest.project);
+        }
         let capability_issues = validate_destination_for_host(&dest, &facts, cx);
         let plan = match plan_submission(SubmissionInput {
             source_host: &source_host,
@@ -2544,7 +2587,7 @@ impl ChatView {
         let issue = self.launch.issue.clone().filter(|_| !onto_pull);
         let naming = name.is_empty() && !onto_pull && !prompt.is_empty() && issue.is_none();
         let action = Action::CreateWorktree {
-            start: None,
+            start: self.start_dir(&project),
             project,
             name,
             base: (!onto_pull && !base.is_empty()).then_some(base),
@@ -3697,6 +3740,86 @@ mod tests {
         session.place = Some(Place::Main);
         chat.facts = Some(session);
         assert!(chat.toggle_new_worktree(cx));
+    }
+
+    #[gpui::test]
+    fn a_worktree_is_created_from_where_the_session_was_started(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, live};
+        let (chat, cx) = asked(cx, live(1, ""));
+        let project = ProjectId("p".into());
+        let other = ProjectId("q".into());
+        chat.update(cx, |chat, cx| {
+            blank(chat, cx);
+            assert_eq!(chat.start_dir(&project), None);
+
+            // Its own folder, in a linked worktree too.
+            let facts = chat.facts.as_mut().expect("set by blank");
+            let linked = WorktreeRef {
+                project: project.clone(),
+                path: "/repo__worktrees/fix".into(),
+            };
+            facts.cwd = "/repo__worktrees/fix/packages/web".into();
+            facts.worktree = Some((linked, None));
+            assert_eq!(chat.start_dir(&project).as_deref(), Some("packages/web"));
+            assert_eq!(chat.start_dir(&other), None);
+
+            // The folder it was started from comes first, and outlasts the
+            // form and the app.
+            let start = StartDir {
+                project: project.clone(),
+                path: "packages/api".into(),
+            };
+            assert!(chat.open_worktree_form_from(Some(start), cx));
+            let kept = serde_json::to_string(&chat.kept_worktree_form(cx)).unwrap();
+            chat.dismiss_worktree_form(cx);
+            assert_eq!(chat.start_dir(&project).as_deref(), Some("packages/api"));
+            chat.launch.start = None;
+            chat.kept_form = serde_json::from_str(&kept).unwrap();
+            chat.restore_worktree_form(cx);
+            assert_eq!(chat.start_dir(&project).as_deref(), Some("packages/api"));
+
+            // One kept by a version that didn't have it.
+            let old = r#"{"branch":"","base":"","pull":null}"#;
+            assert_eq!(serde_json::from_str::<KeptForm>(old).unwrap().start, None);
+        });
+    }
+
+    /// The list of every machine's places sends the folder only to the
+    /// machine it is on.
+    #[gpui::test]
+    fn a_place_on_the_drafts_own_machine_takes_its_folder(cx: &mut gpui::TestAppContext) {
+        use crate::hosts::HostId;
+        let (chat, _, _, cx) = beside_a_server(cx, false);
+        chat.update(cx, |chat, cx| {
+            blank(chat, cx);
+            let project = ProjectId("p".into());
+            chat.launch.start = Some(StartDir {
+                project: project.clone(),
+                path: "packages/api".into(),
+            });
+            chat.launch.destination = Some(CrossHostDestination {
+                host: HostId::Local,
+                host_name: "This Mac".into(),
+                project,
+                project_name: "ledger".into(),
+                target: CrossHostTarget::NewWorktree {
+                    start: None,
+                    base: Some("main".into()),
+                    name: None,
+                },
+                validation: Vec::new(),
+            });
+            let session = chat.session;
+            chat.actions
+                .update(cx, |a, cx| a.edited(session, "Fix it", cx));
+            assert!(chat.submit_destination(cx));
+            assert_eq!(chat.launch.remote_error, None);
+        });
+        let acted = cx.update(|_, cx| crate::sync::SyncHub::global(cx).read(cx).acted().to_vec());
+        assert!(matches!(
+            acted.last().map(|(_, a)| a),
+            Some(Action::CreateWorktree { start: Some(start), .. }) if start == "packages/api"
+        ));
     }
 
     #[gpui::test]

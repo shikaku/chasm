@@ -5,7 +5,6 @@
 #[cfg(test)]
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-#[cfg(test)]
 use std::path::Path;
 use std::rc::Rc;
 
@@ -1445,6 +1444,22 @@ impl SidebarModel {
         })
     }
 
+    /// The folder below its worktree's top that the selected agent or shell
+    /// works in, if it does.
+    pub fn start_dir(&self, selected: Option<Selection>) -> Option<StartDir> {
+        match selected? {
+            Selection::Agent(id) => {
+                let agent = self.agent(id)?;
+                StartDir::of(agent.worktree.as_ref()?, &agent.cwd)
+            }
+            Selection::Terminal(id) => {
+                let shell = self.shell(id)?;
+                StartDir::of(&shell.worktree, shell.cwd.as_deref()?)
+            }
+            Selection::Automation { .. } => None,
+        }
+    }
+
     /// The git project a new worktree goes in: the selected shell's,
     /// agent's or automation's, else the first. A folder project has none.
     pub fn new_worktree_project(&self, selected: Option<Selection>) -> Option<&ProjectGroup> {
@@ -1452,6 +1467,29 @@ impl SidebarModel {
         (self.projects.iter().find(|p| Some(&p.id) == own))
             .filter(|p| p.kind.is_git())
             .or_else(|| self.projects.iter().find(|p| p.kind.is_git()))
+    }
+}
+
+/// A folder below the top of a project's checkouts, such as a package of a
+/// monorepo. A worktree created from it is set up by the `.chasm.yaml`
+/// nearest to it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StartDir {
+    pub project: ProjectId,
+    /// Relative to the top, so that chasmd looks for it in the main checkout,
+    /// as it does for the project's own file: a package's may be untracked
+    /// and in no other checkout.
+    pub path: String,
+}
+
+impl StartDir {
+    /// `cwd` in `worktree`; `None` at its top and outside it.
+    pub fn of(worktree: &WorktreeRef, cwd: &str) -> Option<Self> {
+        let path = Path::new(cwd).strip_prefix(&worktree.path).ok()?;
+        (!path.as_os_str().is_empty()).then(|| Self {
+            project: worktree.project.clone(),
+            path: path.to_string_lossy().into_owned(),
+        })
     }
 }
 
@@ -1873,6 +1911,45 @@ pub(crate) mod tests {
 
     fn titles(agents: &[AgentRow]) -> Vec<SessionId> {
         agents.iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn a_start_dir_is_the_folder_below_the_selections_worktree() {
+        let shell = |n, cwd: Option<&str>| {
+            let Row::Terminal(mut t) = terminal(n, "p", "/a-wt/fix", TerminalKind::Shell) else {
+                unreachable!()
+            };
+            t.cwd = cwd.map(Into::into);
+            Row::Terminal(t)
+        };
+        let rows = [
+            project("p", "alpha", "/a"),
+            worktree("p", "/a", Some("main"), true),
+            worktree("p", "/a-wt/fix", Some("fix"), false),
+            session(1, "/a/packages/api", Some("p"), SessionStatus::Idle {}),
+            session(
+                2,
+                "/a-wt/fix/packages/api",
+                Some("p"),
+                SessionStatus::Idle {},
+            ),
+            session(3, "/a", Some("p"), SessionStatus::Idle {}),
+            session(4, "/elsewhere", None, SessionStatus::Idle {}),
+            shell(5, Some("/a-wt/fix/packages/web")),
+            shell(6, Some("/a-wt/fixed")),
+            shell(7, None),
+        ];
+        let model = SidebarModel::build_placed(rows.iter());
+        let dir = |s| model.start_dir(Some(s)).map(|d| (d.project.0, d.path));
+        let at = |path: &str| Some(("p".to_owned(), path.to_owned()));
+        assert_eq!(dir(Agent(id(1))), at("packages/api"));
+        assert_eq!(dir(Agent(id(2))), at("packages/api"));
+        assert_eq!(dir(Agent(id(3))), None);
+        assert_eq!(dir(Agent(id(4))), None);
+        assert_eq!(dir(Terminal(tid(5))), at("packages/web"));
+        assert_eq!(dir(Terminal(tid(6))), None);
+        assert_eq!(dir(Terminal(tid(7))), None);
+        assert_eq!(model.start_dir(None), None);
     }
 
     #[test]

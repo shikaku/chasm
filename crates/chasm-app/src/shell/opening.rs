@@ -121,7 +121,7 @@ impl ChatAhead {
             | AgentIntent::Attach(_)
             | AgentIntent::Found(_)
             | AgentIntent::Behind => false,
-            AgentIntent::NewWorktree => true,
+            AgentIntent::NewWorktree(_) => true,
             AgentIntent::Prefill(prefill) => prefill.worktree,
         };
         Self {
@@ -891,7 +891,7 @@ impl Shell {
         let has_sent = view.read(cx).has_sent();
         let empty = view.read(cx).is_blank(cx);
         // What it was opened with comes first, and shows only in its view.
-        let prepared = !self.pending_worktree_forms.contains(&session)
+        let prepared = !self.pending_worktree_forms.contains_key(&session)
             && !self.pending_prefills.contains_key(&session)
             && !self.to_chat.waits_for(session);
         if (chat.is_none() && opening.has_keys()) || !(prepared || empty && !opening.has_keys()) {

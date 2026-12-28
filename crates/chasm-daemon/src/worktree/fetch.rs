@@ -42,7 +42,7 @@ pub(crate) fn fetch(
         | FetchReq::PullRequests { project }
         | FetchReq::Branches { project }
         | FetchReq::CheckoutBranches { project, .. }
-        | FetchReq::MissingEnv { project } => project,
+        | FetchReq::MissingEnv { project, .. } => project,
         _ => unreachable!("only worktree fetches come here"),
     };
     let project = project_of(shared, project_id)
@@ -137,12 +137,15 @@ pub(crate) fn fetch(
         FetchReq::Branches { .. } => Ok(FetchBody::Branches {
             branches: chasm_worktree::list::branches(&tools, &project).map_err(internal)?,
         }),
-        FetchReq::CheckoutBranches { ask_remotes, .. } => {
+        FetchReq::CheckoutBranches {
+            ask_remotes, start, ..
+        } => {
+            let start = starting_dir(&tools, &project, start.as_deref()).map_err(internal)?;
             let found = chasm_worktree::list::checkouts(&tools, &project, *ask_remotes)
                 .map_err(internal)?;
             Ok(FetchBody::CheckoutBranches {
                 github: chasm_worktree::pr::base(&tools, shared.settings.hosts(), &project).is_ok(),
-                base: chasm_worktree::create::base(&tools, &project),
+                base: chasm_worktree::create::base(&tools, &project, &start),
                 branches: (found.branches.into_iter())
                     .map(|b| chasm_protocol::CheckoutBranch {
                         name: b.name,
@@ -154,9 +157,13 @@ pub(crate) fn fetch(
                 unreachable: found.unreachable,
             })
         }
-        FetchReq::MissingEnv { .. } => Ok(FetchBody::MissingEnv {
-            files: chasm_worktree::create::missing_env(&tools, &project).map_err(internal)?,
-        }),
+        FetchReq::MissingEnv { start, .. } => {
+            let start = starting_dir(&tools, &project, start.as_deref()).map_err(internal)?;
+            Ok(FetchBody::MissingEnv {
+                files: chasm_worktree::create::missing_env(&tools, &project, &start)
+                    .map_err(internal)?,
+            })
+        }
         FetchReq::PullRequests { .. } => {
             let (refs, remote, repo) =
                 chasm_worktree::pr::base(&tools, shared.settings.hosts(), &project)

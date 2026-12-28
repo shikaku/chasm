@@ -42,6 +42,7 @@ use crate::chooser::{
     query_style,
 };
 use crate::icons::{Icon, icon};
+use crate::sidebar::model::StartDir;
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::{Pressable as _, Typed as _};
@@ -141,8 +142,9 @@ struct Known {
     /// When the remotes were last asked.
     asked: Option<Instant>,
     github: bool,
-    /// What a new branch starts from.
-    base: Option<String>,
+    /// What a new branch starts from, by the folder its worktree is
+    /// created from.
+    bases: HashMap<Option<String>, Option<String>>,
     pulls: Option<Result<Pulls, String>>,
     pulls_asked: Option<Instant>,
 }
@@ -433,6 +435,8 @@ pub struct BranchPicker {
     selected: Option<usize>,
     scroll: Reveal,
     focus: FocusHandle,
+    /// The folder worktrees are created from.
+    start: Option<StartDir>,
     /// What was asked, of which project; an answer still counts once
     /// another project is listed.
     asked: HashMap<FetchId, (ProjectId, Asked)>,
@@ -458,18 +462,26 @@ impl Focusable for BranchPicker {
     }
 }
 
+/// What a [`BranchPicker`] lists.
+pub struct Listing {
+    /// The first is listed, of at least one.
+    pub projects: Vec<ProjectId>,
+    /// The folder worktrees are created from, in the project it is of.
+    pub start: Option<StartDir>,
+}
+
 impl BranchPicker {
-    /// Lists the first of `projects`, which has at least one, filtered by
-    /// `query`.
+    /// Lists `listing`, filtered by `query`.
     pub fn new(
         hub: Entity<SyncHub>,
         mode: Mode,
         model: Rc<SidebarModel>,
-        projects: Vec<ProjectId>,
+        listing: Listing,
         query: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Listing { projects, start } = listing;
         let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         editor.update(cx, |e, cx| {
             e.set_text(query, cx);
@@ -493,6 +505,7 @@ impl BranchPicker {
             selected: None,
             scroll: Reveal::new(),
             focus: cx.focus_handle(),
+            start,
             asked: HashMap::new(),
             error: None,
             moving: None,
@@ -509,6 +522,18 @@ impl BranchPicker {
 
     fn known<'a>(&self, cx: &'a App) -> Option<&'a Known> {
         cx.try_global::<Read>()?.0.get(self.project())
+    }
+
+    /// The folder a worktree of `project` is created from.
+    fn start_in(&self, project: &ProjectId) -> Option<String> {
+        let start = self.start.as_ref().filter(|d| d.project == *project)?;
+        Some(start.path.clone())
+    }
+
+    /// What a new branch of the listed project starts from, once known.
+    fn base<'a>(&self, cx: &'a App) -> Option<&'a String> {
+        let start = self.start_in(self.project());
+        self.known(cx)?.bases.get(&start)?.as_ref()
     }
 
     fn asking(&self, what: Asked) -> bool {
@@ -543,6 +568,7 @@ impl BranchPicker {
         let request = match what {
             Asked::Local | Asked::Remotes => FetchReq::CheckoutBranches {
                 project: project.clone(),
+                start: self.start_in(&project),
                 ask_remotes: what == Asked::Remotes,
             },
             Asked::Pulls => FetchReq::PullRequests {
@@ -561,6 +587,7 @@ impl BranchPicker {
             return;
         };
         let listed = project == *self.project();
+        let start = self.start_in(&project);
         let mut wants_pulls = false;
         let known = (cx.default_global::<Read>().0)
             .entry(project.clone())
@@ -573,7 +600,7 @@ impl BranchPicker {
                 unreachable,
             }) => {
                 known.github = *github;
-                known.base = base.clone();
+                known.bases.insert(start, base.clone());
                 if what == Asked::Remotes {
                     known.branches = Some(branches.clone());
                     known.unreachable = unreachable.clone();
@@ -923,10 +950,7 @@ impl BranchPicker {
                         .child(SharedString::from(row.name.clone())),
                 )
                 .child(div().flex_1())
-                .children(
-                    (self.known(cx).and_then(|k| k.base.as_ref()))
-                        .map(|base| faint(format!("from {base}"))),
-                );
+                .children((self.base(cx)).map(|base| faint(format!("from {base}"))));
         }
         let place: Vec<_> = (0..row.name[..row.place].chars().count())
             .map(|i| (i, style::faint()))

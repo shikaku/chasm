@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::actions::worktree::operation;
-use crate::branch_picker::{About, BranchPicker, Mode, Picked, PickerEvent};
+use crate::branch_picker::{About, BranchPicker, Listing, Mode, Picked, PickerEvent};
 use chasm_protocol::{FetchBody, FetchReq, WorktreeUpstream};
 
 /// How long the hint that a pull request is looked up may show, whose
@@ -63,7 +63,9 @@ impl Shell {
             Some(at) => projects.rotate_left(at),
             None => projects.insert(0, project),
         }
-        self.show_branch_picker(Mode::Open, projects, "", None, window, cx);
+        let start = self.model.start_dir(self.selected());
+        let listing = Listing { projects, start };
+        self.show_branch_picker(Mode::Open, listing, "", None, window, cx);
     }
 
     /// Opens the picker to fill in the form of `chat`, about `project`.
@@ -75,13 +77,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_branch_picker(Mode::Form, vec![project], query, Some(chat), window, cx);
+        let path = (chat.upgrade()).and_then(|c| c.read(cx).start_dir(&project));
+        let listing = Listing {
+            projects: vec![project.clone()],
+            start: path.map(|path| StartDir { project, path }),
+        };
+        self.show_branch_picker(Mode::Form, listing, query, Some(chat), window, cx);
     }
 
     fn show_branch_picker(
         &mut self,
         mode: Mode,
-        projects: Vec<ProjectId>,
+        listing: Listing,
         query: &str,
         form: Option<gpui::WeakEntity<ChatView>>,
         window: &mut Window,
@@ -89,7 +96,7 @@ impl Shell {
     ) {
         let restore = window.focused(cx);
         let (hub, model) = (self.hub.clone(), self.model.clone());
-        let view = cx.new(|cx| BranchPicker::new(hub, mode, model, projects, query, window, cx));
+        let view = cx.new(|cx| BranchPicker::new(hub, mode, model, listing, query, window, cx));
         self.host_picker(view, form, restore, window, cx);
     }
 
@@ -204,8 +211,9 @@ impl Shell {
             }
             Picked::New(name) => (name.clone(), None, name, false),
         };
+        let start = (self.model.start_dir(self.selected())).filter(|d| d.project == project);
         let action = Action::CreateWorktree {
-            start: None,
+            start: start.map(|d| d.path),
             harness: self.new_harness(Some(&project), cx),
             project: project.clone(),
             name,
@@ -522,7 +530,7 @@ mod tests {
 
     fn listing(project: &str, remotes: bool) -> impl Fn(&FetchReq) -> bool + '_ {
         move |req| {
-            matches!(req, FetchReq::CheckoutBranches { project: p, ask_remotes }
+            matches!(req, FetchReq::CheckoutBranches { project: p, ask_remotes, .. }
                 if p.0 == project && *ask_remotes == remotes)
         }
     }
@@ -606,6 +614,44 @@ mod tests {
                 if t.starts_with("Couldn't open origin/fix/search: ")));
             assert!(s.branches_opening.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn a_branch_is_opened_from_the_folder_in_view_in_its_own_project(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx);
+        let mut chat = model_tests::session(
+            1,
+            "/repo/packages/api",
+            Some("p"),
+            chasm_protocol::SessionStatus::Idle {},
+        );
+        if let Row::Session(s) = &mut chat {
+            s.worktree = Some(at("/repo"));
+        }
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, 1, vec![chat]), cx);
+        });
+        shell.update(cx, |s, cx| s.show_loose(Selection::Agent(id(1)), cx));
+        cx.run_until_parked();
+        for (project, folder) in [("p", Some("packages/api")), ("q", None)] {
+            shell.update(cx, |s, cx| {
+                let what = Picked::New("new".into());
+                s.open_branch(ProjectId(project.into()), what, None, false, cx)
+            });
+            let (_, action) =
+                last_acted(cx, |a| matches!(a, Action::CreateWorktree { .. })).unwrap();
+            let Action::CreateWorktree {
+                project: sent,
+                start,
+                ..
+            } = action
+            else {
+                unreachable!()
+            };
+            assert_eq!((sent.0.as_str(), start.as_deref()), (project, folder));
+        }
     }
 
     #[gpui::test]

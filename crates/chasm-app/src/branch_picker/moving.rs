@@ -20,7 +20,9 @@ use chasm_protocol::{
 };
 use gpui::{Context, Entity, MouseButton, SharedString, Stateful, Task, Window, div, prelude::*};
 
-use super::{BranchPicker, Known, Mode, Picked, PickerEvent, Row, Short as _, Shown, hint};
+use super::{
+    BranchPicker, Known, Listing, Mode, Picked, PickerEvent, Row, Short as _, Shown, hint,
+};
 use crate::chooser::{KEY_CONTEXT, key_hint, list_max_h};
 use crate::icons::{Icon, icon};
 use crate::sidebar::SidebarModel;
@@ -183,8 +185,11 @@ impl BranchPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let project = from.project.clone();
-        let mut this = Self::new(hub, Mode::Move, model, vec![project], "", window, cx);
+        let listing = Listing {
+            projects: vec![from.project.clone()],
+            start: None,
+        };
+        let mut this = Self::new(hub, Mode::Move, model, listing, "", window, cx);
         let bring = again.as_ref().is_some_and(|a| a.with_changes);
         let waits = options.as_ref().is_some_and(|o| o.waits);
         this.moving = Some(Moving {
@@ -432,8 +437,7 @@ impl BranchPicker {
         let (glyph, text, end) = match &row.what {
             Picked::New(_) => {
                 let options = self.moving.as_ref().and_then(|m| m.options.as_ref());
-                let base = (options.and_then(|o| o.base.as_ref()))
-                    .or_else(|| self.known(cx)?.base.as_ref());
+                let base = (options.and_then(|o| o.base.as_ref())).or_else(|| self.base(cx));
                 (
                     Icon::Plus,
                     div().ty(style::ty::UI).child("New worktree"),

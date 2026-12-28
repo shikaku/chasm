@@ -1,3 +1,5 @@
+use std::path::Component;
+
 use super::*;
 
 /// What an action that starts comes to.
@@ -37,6 +39,49 @@ pub(crate) fn still_in(
         )
         .optional()?;
     Ok(id.flatten().as_deref() == Some(profile))
+}
+
+/// The directory a new worktree of `project` is created from: `start`, or
+/// the main checkout's top without one. An absolute `start` must be a
+/// directory of the project. A relative one names a directory of whichever
+/// checkout the user works in, so the main one may lack it: the nearest
+/// directory above it that is there stands in for it.
+pub(crate) fn starting_dir(
+    tools: &Tools,
+    project: &Project,
+    start: Option<&str>,
+) -> Result<PathBuf, String> {
+    let root = &project.root;
+    let Some(start) = start.map(Path::new) else {
+        return Ok(root.clone());
+    };
+    let outside = || "starting directory is outside this project".to_owned();
+    let dir = root.join(start);
+    if start.is_absolute() {
+        return match dir == *root || in_project(tools, project, &dir)? {
+            true => Ok(dir),
+            false => Err(outside()),
+        };
+    }
+    if !(start.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(outside());
+    }
+    for dir in dir.ancestors().take_while(|d| d != root) {
+        // One git can't read is no directory of the project either.
+        if in_project(tools, project, dir).unwrap_or(false) {
+            return Ok(dir.to_owned());
+        }
+    }
+    Ok(root.clone())
+}
+
+/// Whether `dir` is a directory in a checkout of `project`.
+fn in_project(tools: &Tools, project: &Project, dir: &Path) -> Result<bool, String> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let found = chasm_catalog::Catalog::load(tools, dir).map_err(|e| e.to_string())?;
+    Ok(found.project.git_dir == project.git_dir)
 }
 
 /// Plans a new operation, or returns the action's result.
@@ -107,18 +152,8 @@ pub(super) fn plan(
             last_picked,
             ..
         } => {
-            let requested = start.as_ref().map(|path| project.root.join(path));
-            let start = requested.as_deref().unwrap_or(&project.root);
-            if start != project.root
-                && (!start.is_dir()
-                    || chasm_catalog::Catalog::load(&tools, start)
-                        .map_err(|e| fail(e.to_string()))?
-                        .project
-                        .git_dir
-                        != project.git_dir)
-            {
-                return Err(fail("starting directory is outside this project".into()));
-            }
+            let start = starting_dir(&tools, &project, start.as_deref()).map_err(fail)?;
+            let start = start.as_path();
             let config = create::config(&tools, &project, start).map_err(fail)?;
             if let Some(model) = model {
                 harness.check_model(model).map_err(&fail)?;

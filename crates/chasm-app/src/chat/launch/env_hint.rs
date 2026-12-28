@@ -44,10 +44,11 @@ impl ChatView {
         if self.facts.as_ref().is_some_and(|f| f.env_hint_hidden) {
             return;
         }
+        let start = self.start_dir(&project);
         let me = cx.weak_entity();
         let id = self.hub.update(cx, |hub, _| {
             hub.fetch_to(
-                FetchReq::MissingEnv { project },
+                FetchReq::MissingEnv { project, start },
                 me,
                 Self::missing_env_fetched,
             )

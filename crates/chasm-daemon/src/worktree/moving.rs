@@ -634,7 +634,7 @@ pub(crate) fn options(shared: &Shared, session: SessionId) -> Result<FetchBody, 
             blocked: None,
             from: name_of(from.branch_name(), &from.path),
             from_path: source.owner.path.clone(),
-            base: create::base(&tools, &project),
+            base: create::base(&tools, &project, &project.root),
             changed: scan.files.len() as u32,
             files: (scan.files.iter().take(NAMED_FILES))
                 .map(|f| f.path.clone())

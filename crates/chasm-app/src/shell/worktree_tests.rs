@@ -1,5 +1,5 @@
 use chasm_protocol::layout::{Placed, WorkspaceSelection, WorktreeLayout};
-use chasm_protocol::{DaemonRow, SessionStatus};
+use chasm_protocol::{DaemonRow, FetchReq, SessionStatus};
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::sidebar_view::tests::{index_events, mount};
@@ -684,6 +684,86 @@ fn settings_and_history_take_each_other_s_place_and_close(cx: &mut TestAppContex
     check_form(&shell, cx, 2, true);
 }
 
+/// Sends ⌘N's form, and what its create says it is created from.
+fn start_sent(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    check_form(shell, cx, 2, true);
+    cx.update(|window, cx| {
+        Actions::global(cx).update(cx, |a, cx| a.edited(id(2), "fix it", cx));
+        let chat = shell.read(cx).selected_chat().unwrap().clone();
+        let composer = chat.read(cx).composer_focus(cx).unwrap();
+        composer.focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (_, action) = last_acted(cx, |a| matches!(a, Action::CreateWorktree { .. })).unwrap();
+    let Action::CreateWorktree { start, .. } = action else {
+        unreachable!()
+    };
+    // What the form shows is asked of the same folder.
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.read_with(cx, |hub, _| {
+        let mut asked = 0;
+        for (_, req) in hub.asked() {
+            if let FetchReq::CheckoutBranches { start: from, .. }
+            | FetchReq::MissingEnv { start: from, .. } = req
+            {
+                assert_eq!(*from, start);
+                asked += 1;
+            }
+        }
+        assert!(asked >= 2);
+    });
+    start
+}
+
+/// ⌘N's own chat is at the checkout's top, whatever the one before it was in.
+#[gpui::test]
+fn a_worktree_is_created_from_the_folder_the_chat_before_worked_in(cx: &mut TestAppContext) {
+    for (cwd, start) in [
+        ("/repo/packages/api", Some("packages/api")),
+        ("/repo", None),
+    ] {
+        let mut cx = TestAppContext::build(cx.dispatcher.clone(), None);
+        let (shell, cx) = shown(&mut cx, Start::Loose);
+        let mut before = session(0, cwd, Some("p"), SessionStatus::Idle {});
+        if let Row::Session(s) = &mut before {
+            s.worktree = Some(repo());
+        }
+        let blank = agent(2, SessionStatus::New {});
+        index(cx, false, vec![of("work", before), blank]);
+        request(&shell, cx);
+        let launch = sent(cx, Start::Loose);
+        created(cx, Start::Loose, launch);
+        serve_chats(cx);
+        assert_eq!(start_sent(&shell, cx).as_deref(), start);
+    }
+}
+
+#[gpui::test]
+fn a_worktree_is_created_from_the_folder_of_the_terminal_in_view(cx: &mut TestAppContext) {
+    use crate::sidebar::model::tests::terminal;
+    let (shell, cx) = shown(cx, Start::Placed);
+    let kind = chasm_protocol::TerminalKind::Shell;
+    let Row::Terminal(mut t) = terminal(3, "p", "/repo", kind) else {
+        unreachable!()
+    };
+    t.cwd = Some("/repo/packages/api".into());
+    let mut layout = WorktreeLayout::new(repo(), LayoutRev(1));
+    let binding = Binding::Terminal { terminal: t.id };
+    layout
+        .open_window(id(20), id(21), binding, None, true)
+        .unwrap();
+    let blank = agent(2, SessionStatus::New {});
+    index(cx, false, vec![Row::Terminal(t), blank]);
+    workspace(cx, layout);
+    request(&shell, cx);
+    let launch = sent(cx, Start::Placed);
+    created(cx, Start::Placed, launch);
+    serve_chats(cx);
+    assert_eq!(start_sent(&shell, cx).as_deref(), Some("packages/api"));
+}
+
 fn busy_retry(cx: &mut TestAppContext, intent: AgentIntent) {
     let (shell, cx) = shown(cx, Start::Loose);
     shell.update(cx, |shell, cx| {
@@ -716,7 +796,7 @@ fn busy_retry(cx: &mut TestAppContext, intent: AgentIntent) {
 
 #[gpui::test]
 fn a_worktree_retry_waits_for_an_in_flight_chat(cx: &mut TestAppContext) {
-    busy_retry(cx, AgentIntent::NewWorktree);
+    busy_retry(cx, AgentIntent::NewWorktree(None));
 }
 
 #[gpui::test]

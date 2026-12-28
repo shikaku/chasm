@@ -323,15 +323,24 @@ pub enum FetchReq {
     /// The branches a new worktree of the project can check out, local and
     /// of its remotes, as git last fetched them. With `ask_remotes`, each
     /// remote is asked which it has now, which takes as long as they do.
+    /// `start` is the create's, whose config can name another base.
     CheckoutBranches {
         project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
         #[serde(default, skip_serializing_if = "is_default")]
         ask_remotes: bool,
     },
     /// The `.env` files git ignores in the project's main checkout that a
     /// new worktree starts without, as nothing in its `.chasm.yaml` or the
     /// config's defaults copies or links them. Only their names are read.
-    MissingEnv { project: ProjectId },
+    /// `start` is the create's: with a `.chasm.yaml` below the root, only
+    /// the files in its directory count.
+    MissingEnv {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+    },
     /// The repositories the user may open: the registered projects whose
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.

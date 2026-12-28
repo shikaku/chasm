@@ -1040,18 +1040,8 @@ fn plan_reservation(shared: &Shared, launch: &RemoteLaunch) -> Result<Reservatio
             let Some(project) = crate::worktree::project_of(shared, &launch.project)? else {
                 return Err(format!("project {} not found", launch.project.0));
             };
-            let requested = start.as_ref().map(|p| project.root.join(p));
-            let start_dir = requested.as_deref().unwrap_or(&project.root);
-            if start_dir != project.root
-                && (!start_dir.is_dir()
-                    || chasm_catalog::Catalog::load(&tools, start_dir)
-                        .map_err(|e| e.to_string())?
-                        .project
-                        .git_dir
-                        != project.git_dir)
-            {
-                return Err("starting directory is outside this project".into());
-            }
+            let start_dir = crate::worktree::starting_dir(&tools, &project, start.as_deref())?;
+            let start_dir = start_dir.as_path();
             let config = create::config(&tools, &project, start_dir)?;
             let branch_name = name.as_deref().map(str::trim).filter(|b| !b.is_empty());
             let base_name = base.as_deref().map(str::trim).filter(|b| !b.is_empty());

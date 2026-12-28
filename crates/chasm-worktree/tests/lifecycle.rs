@@ -3073,7 +3073,8 @@ fn fetching_and_checking_out_tell_how_far_they_are() {
 #[test]
 fn a_new_branch_s_base_is_the_one_configured_else_the_one_checked_out() {
     let sb = Sandbox::new("");
-    let base = || create::base(&sb.tools, &sb.project());
+    let base_from = |start: &Path| create::base(&sb.tools, &sb.project(), start);
+    let base = || base_from(&sb.root);
     assert_eq!(base().as_deref(), Some("main"));
     sb.git(&sb.root, &["checkout", "-q", "-b", "side"]);
     assert_eq!(base().as_deref(), Some("side"));
@@ -3082,6 +3083,14 @@ fn a_new_branch_s_base_is_the_one_configured_else_the_one_checked_out() {
         "worktree:\n  base_branch: main\n",
     )
     .unwrap();
+    assert_eq!(base().as_deref(), Some("main"));
+    // A package's own counts for a worktree created from it.
+    let package = sb.root.join("packages/api");
+    std::fs::create_dir_all(&package).unwrap();
+    assert_eq!(base_from(&package).as_deref(), Some("main"));
+    let config = "worktree:\n  base_branch: release\n";
+    std::fs::write(package.join(".chasm.yaml"), config).unwrap();
+    assert_eq!(base_from(&package).as_deref(), Some("release"));
     assert_eq!(base().as_deref(), Some("main"));
     std::fs::remove_file(sb.root.join(".chasm.yaml")).unwrap();
     sb.git(&sb.root, &["checkout", "-q", "--detach"]);

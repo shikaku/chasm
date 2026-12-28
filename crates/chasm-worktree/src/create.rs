@@ -820,11 +820,11 @@ pub(crate) fn check_free(path: &Path, worktrees: &[chasm_catalog::Worktree]) -> 
     }
 }
 
-/// What a new branch of `project` starts from when no base is given, if
-/// that can be told.
-pub fn base(tools: &Tools, project: &Project) -> Option<String> {
-    let config = config(tools, project, &project.root).ok()?;
-    default_base(tools, &project.root, &config).ok()
+/// What a new branch of `project` created from `start` starts from when no
+/// base is given, if that can be told.
+pub fn base(tools: &Tools, project: &Project, start: &Path) -> Option<String> {
+    let config = config(tools, project, start).ok()?;
+    default_base(tools, start, &config).ok()
 }
 
 /// Whether the repository `root` is in has a local branch `name`.
@@ -1982,18 +1982,19 @@ fn is_env(name: &str) -> bool {
 }
 
 /// The ignored `.env` files of the main checkout that a new worktree of
-/// `project` starts without, relative to its root, those nearest the root
-/// first. Only their names are read. Files in a directory git ignores as a
+/// `project` created from `start` starts without, relative to its root,
+/// those nearest the root first. With a config below the root, those in its
+/// directory: it brings no others, and the work is there. Only their names are read. Files in a directory git ignores as a
 /// whole, such as `node_modules`, aren't looked for. None where the
 /// config has a `post_create` hook: it may bring them, which can't be told.
-pub fn missing_env(tools: &Tools, project: &Project) -> Result<Vec<String>, String> {
-    let root = &project.root;
-    let config = config(tools, project, root)?;
+pub fn missing_env(tools: &Tools, project: &Project, start: &Path) -> Result<Vec<String>, String> {
+    let config = config(tools, project, start)?;
     if !config.post_create.is_empty() {
         return Ok(Vec::new());
     }
+    let link_root = project.root.join(&config.rel_dir);
     let listed = git::run_with_by(
-        git::command(tools, root),
+        git::command(tools, &link_root),
         [
             "ls-files",
             "-z",
@@ -2012,8 +2013,6 @@ pub fn missing_env(tools: &Tools, project: &Project) -> Result<Vec<String>, Stri
     if found.is_empty() {
         return Ok(Vec::new());
     }
-    // Both are the project's root here, as the config was looked up from it.
-    let link_root = root.join(&config.rel_dir);
     let copied = copied(&config.files).map(|pattern| (&config.config_dir, pattern));
     let linked = linked(&config.files).map(|pattern| (&link_root, pattern));
     let mut brought = Vec::new();
@@ -2024,7 +2023,11 @@ pub fn missing_env(tools: &Tools, project: &Project) -> Result<Vec<String>, Stri
     }
     found.retain(|path| !brought.iter().any(|b| Path::new(path).starts_with(b)));
     found.sort_by_key(|path| (path.matches('/').count(), *path));
-    Ok(found.into_iter().map(str::to_owned).collect())
+    let from_root = |path: &str| match config.rel_dir.to_str() {
+        Some(dir) if !dir.is_empty() => format!("{dir}/{path}"),
+        _ => path.to_owned(),
+    };
+    Ok(found.into_iter().map(from_root).collect())
 }
 
 /// `path` with the part that exists resolved as git lists worktrees,
@@ -2199,6 +2202,15 @@ mod tests {
     /// The project a repository with these files is, and what of them a new
     /// worktree would lack under `defaults`.
     fn lacks(files: &[(&str, &str)], defaults: chasm_config::worktree::Defaults) -> Vec<String> {
+        lacks_from("", files, defaults)
+    }
+
+    /// As [`lacks`], for a worktree created from the directory `start`.
+    fn lacks_from(
+        start: &str,
+        files: &[(&str, &str)],
+        defaults: chasm_config::worktree::Defaults,
+    ) -> Vec<String> {
         use crate::testing::{repo, tools, write};
         let tmp = repo(&[
             (".gitignore", ".env*\n!.env.example\n/node_modules/\n"),
@@ -2217,7 +2229,7 @@ mod tests {
             worktree: defaults,
             ..tools()
         };
-        missing_env(&tools, &project).unwrap()
+        missing_env(&tools, &project, &project.root.join(start)).unwrap()
     }
 
     #[test]
@@ -2260,5 +2272,13 @@ mod tests {
         // A hook may bring them.
         let hook = "worktree: {hooks: {post_create: [scripts/setup]}}";
         assert!(lacks(&with(hook), none()).is_empty());
+
+        // A package's config counts for a worktree created from it, and
+        // only for the files in the package.
+        let package = |config| [&with(hook)[..], &[("apps/web/.chasm.yaml", config)]].concat();
+        let web = |config| lacks_from("apps/web", &package(config), none());
+        assert_eq!(web("worktree: {rebase: false}"), ["apps/web/.env.local"]);
+        assert!(web("worktree: {files: {copy: [.env.local]}}").is_empty());
+        assert_eq!(lacks_from("apps/web", &envs, none()), all);
     }
 }

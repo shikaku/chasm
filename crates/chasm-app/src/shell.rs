@@ -200,7 +200,7 @@ use crate::remove_worktree::{
 use crate::sidebar::close::Closing;
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::{self, MenuTarget};
-use crate::sidebar::model::{AgentRow, ShellRow};
+use crate::sidebar::model::{AgentRow, ShellRow, StartDir};
 use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::traversal;
 use crate::sidebar::worktree_hover::WorktreeHover;
@@ -605,9 +605,10 @@ pub struct Shell {
     /// A `NewSession` on its way, kept for a possible profile retry.
     new_agent: Option<(ActionId, Action, AgentIntent)>,
     /// A worktree start given a profile while another loose start is in flight.
-    worktree_retry: Option<Box<Action>>,
-    /// Created sessions waiting for their blank Git composer to be active.
-    pending_worktree_forms: HashSet<SessionId>,
+    worktree_retry: Option<(Box<Action>, Option<StartDir>)>,
+    /// Created sessions waiting for their blank Git composer to be active,
+    /// with the folder their worktree is created from.
+    pending_worktree_forms: HashMap<SessionId, Option<StartDir>>,
     /// What created sessions' chats are filled in with once they show.
     pending_prefills: HashMap<SessionId, Rc<Prefill>>,
     /// Terminals' output on its way to chats' drafts.
@@ -1300,7 +1301,7 @@ impl Shell {
             focus,
             new_agent: None,
             worktree_retry: None,
-            pending_worktree_forms: HashSet::new(),
+            pending_worktree_forms: HashMap::new(),
             pending_prefills: HashMap::new(),
             to_chat: Default::default(),
             run_splits: Default::default(),
@@ -1737,7 +1738,7 @@ impl Shell {
                 }
                 None => !fresh_snapshot && all.agent(id).is_none(),
             };
-            self.pending_worktree_forms.retain(|&id| waits(id));
+            self.pending_worktree_forms.retain(|&id, _| waits(id));
             self.pending_prefills.retain(|&id, _| waits(id));
             self.to_chat.retain(|id| match model.agent(id) {
                 Some(agent) => !agent.archived(),
@@ -3613,7 +3614,7 @@ impl Shell {
             | AgentIntent::Found(_)
             | AgentIntent::Behind => true,
             AgentIntent::Prefill(prefill) => !prefill.worktree,
-            AgentIntent::NewWorktree => false,
+            AgentIntent::NewWorktree(_) => false,
         };
         if anywhere {
             return self.model.new_agent_target_in(selected, listed);
@@ -3650,7 +3651,7 @@ impl Shell {
         }
         self.pending_worktree_forms.remove(&session);
         let loose = match self.new_agent {
-            Some((id, _, AgentIntent::NewWorktree)) => Some(id),
+            Some((id, _, AgentIntent::NewWorktree(_))) => Some(id),
             _ => None,
         };
         for id in self.ops.worktree_form_requests().chain(loose) {
@@ -3753,8 +3754,8 @@ impl Shell {
             return;
         };
         let session = chat.read(cx).session();
-        if self.pending_worktree_forms.contains(&session)
-            && chat.update(cx, |chat, cx| chat.open_worktree_form(cx))
+        if let Some(start) = self.pending_worktree_forms.get(&session).cloned()
+            && chat.update(cx, |chat, cx| chat.open_worktree_form_from(start, cx))
         {
             self.pending_worktree_forms.remove(&session);
         }
@@ -3805,7 +3806,8 @@ impl Shell {
             self.unmaximise_beside(cx);
             return;
         }
-        self.new_agent_with_intent(AgentIntent::NewWorktree, cx);
+        let start = self.model.start_dir(self.selected());
+        self.new_agent_with_intent(AgentIntent::NewWorktree(start), cx);
     }
 
     fn cleanup_event(
@@ -4350,9 +4352,9 @@ impl Shell {
             }
             match outcome {
                 Outcome::Done => {}
-                Outcome::OpenWorktreeForm(session) => {
+                Outcome::OpenWorktreeForm(session, start) => {
                     if dismissed.is_none_or(|sessions| !sessions.contains(&session)) {
-                        self.pending_worktree_forms.insert(session);
+                        self.pending_worktree_forms.insert(session, start);
                     }
                 }
                 Outcome::Prefill(session, prefill) => {
@@ -4562,10 +4564,10 @@ impl Shell {
                 created: Some(Created::Session { session }),
                 ..
             } => {
-                if intent == AgentIntent::NewWorktree
+                if let AgentIntent::NewWorktree(start) = &intent
                     && dismissed.is_none_or(|sessions| !sessions.contains(session))
                 {
-                    self.pending_worktree_forms.insert(*session);
+                    self.pending_worktree_forms.insert(*session, start.clone());
                 }
                 self.chat_made(id, *session);
                 if let AgentIntent::Attach(text) = &intent {
@@ -4594,8 +4596,8 @@ impl Shell {
                 self.say_unsent(cx);
             }
         }
-        if let Some(retry) = self.worktree_retry.take() {
-            self.start_agent(*retry, AgentIntent::NewWorktree, cx);
+        if let Some((retry, start)) = self.worktree_retry.take() {
+            self.start_agent(*retry, AgentIntent::NewWorktree(start), cx);
         }
         if let Some(hit) = self.next_hit.take() {
             self.open_hit(&hit, cx);
