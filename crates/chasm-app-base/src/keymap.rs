@@ -738,6 +738,18 @@ pub fn set_current(keymap: &Keymap, cx: &mut App) {
     cx.set_global(Current(keymap.clone()));
 }
 
+/// `composer.vim_mode`: whether prompts are edited with Vim keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VimPrompts(pub bool);
+
+impl Global for VimPrompts {}
+
+impl VimPrompts {
+    pub fn on(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|vim| vim.0)
+    }
+}
+
 /// How `cmd`'s key is shown in a hint, as the keymap in force has it; `None`
 /// if no key runs it.
 pub fn shortcut(cmd: Cmd, cx: &App) -> Option<String> {

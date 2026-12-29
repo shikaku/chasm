@@ -46,6 +46,12 @@ impl ChatView {
         if self.mode != Mode::Active {
             return;
         }
+        // With Vim keys Esc is pressed more than it is meant, so it opens
+        // the dock only over an empty composer, as in Claude Code.
+        let editor = self.editor.read(cx);
+        if editor.vim_mode().is_some() && !editor.text().is_empty() {
+            return;
+        }
         let now = Instant::now();
         let second = (self.esc.at.take()).is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC);
         if self.rewind_blocked(cx).is_some() {

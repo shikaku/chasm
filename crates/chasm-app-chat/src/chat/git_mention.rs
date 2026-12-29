@@ -131,6 +131,7 @@ impl ChatView {
         if let Some(why) = self.no_composer() {
             return Err(why);
         }
+        self.editor.update(cx, |e, cx| e.start_typing(cx));
         let editor = self.editor.read(cx);
         let text = editor.text();
         let at = editor.selected_range().end;

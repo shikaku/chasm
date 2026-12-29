@@ -115,6 +115,7 @@ pub struct Config {
     pub banners: BannerScope,
     pub notification_sounds: NotificationSounds,
     pub agents: Agents,
+    pub composer: Composer,
     pub power: Power,
     pub history: History,
     pub titles: Titles,
@@ -444,6 +445,14 @@ impl Changes {
     /// What review comments ask without `changes.review_prompt`. The prompt
     /// itself also names the pull request.
     pub const REVIEW_PROMPT: &str = "Address these review comments. Don't reply on GitHub.";
+}
+
+/// `composer`: the text field prompts are written in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Composer {
+    /// `composer.vim_mode`: whether prompts are edited with Vim's modes and
+    /// commands. Default `false`.
+    pub vim_mode: bool,
 }
 
 /// `agents`: session defaults, model choices and agent lifecycle.
@@ -817,6 +826,7 @@ impl Default for Config {
             banners: BannerScope::default(),
             notification_sounds: NotificationSounds::default(),
             agents: Agents::default(),
+            composer: Composer::default(),
             power: Power::default(),
             history: History::default(),
             titles: Titles::default(),
@@ -1564,6 +1574,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.keep_running.to_string()),
+        default: "",
+    },
+    Key {
+        path: "composer.vim_mode",
+        set: |c, n, _| {
+            c.composer.vim_mode = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.composer.vim_mode.to_string()),
         default: "",
     },
     Key {

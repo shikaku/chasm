@@ -239,6 +239,7 @@ impl ChatView {
     pub fn append_quote(&mut self, quote: &str, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editor.clone();
         editor.update(cx, |editor, cx| {
+            editor.start_typing(cx);
             let (range, text) = markup::quote::append(editor.text(), quote);
             editor.replace_range(range, &text, cx);
         });

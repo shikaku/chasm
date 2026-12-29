@@ -292,6 +292,35 @@ keys:
 
 On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `⌥⌘O` (model), `⌥⌘U` (mode), `⌥⌘E` (reasoning effort), `⌥⌘L` (location, in a new chat), and `⌥⌘B` (starting branch, in a new worktree). On Linux and Windows, location and starting branch use `Alt+L` and `Alt+B`.
 
+### Vim keys
+
+To edit prompts with Vim keys, turn on **Settings → Keys → Vim mode**, or set it in `config.yaml`:
+
+```yaml
+composer:
+  vim_mode: true
+```
+
+The modes and commands are those of Claude Code's vim mode. The composer starts in Insert mode, and the mode shows under the text, except in Normal mode, which has a block caret.
+
+| Action | Key |
+| --- | --- |
+| Leave Insert or Visual mode | `Esc` or `Ctrl+[` |
+| Stop the running turn | `Esc` in Normal mode |
+| Send prompt | `Enter` in Insert or Normal mode, which stays on |
+| Insert | `i` `a` `I` `A` `o` `O` |
+| Select characters / lines | `v` / `V` |
+| Move | `h` `j` `k` `l` · `w` `b` `e` `W` `B` `E` · `0` `^` `$` · `gg` `G` · `gj` `gk` · `%` |
+| Find a character on the line | `f` `F` `t` `T`, repeated with `;` `,` |
+| Recall previous / next prompt | `k` / `j` on the first / last line |
+| Delete, change, yank | `d` `c` `y` with a motion or text object · `dd` `cc` `yy` · `D` `C` `Y` · `x` `X` `s` `S` |
+| Text objects | `iw` `aw` `iW` `aW` · quotes · `(` `[` `{` |
+| Put after / before | `p` / `P` |
+| Replace a character, change case, join lines, indent | `r` · `~` · `J` · `>>` `<<` |
+| Undo / repeat the last change | `u` / `.` |
+
+Most commands take a count, as in `3dw`. In Visual mode `u` and `U` change case, `o` goes to the selection's other end and `Enter` extends it a line down. Yanked and deleted text stays apart from the system clipboard, which the usual copy and paste keys use. Redo is `⇧⌘Z` on macOS and `Ctrl+Shift+Z` on Linux and Windows.
+
 ## App, search, and profiles
 
 | Action | Prefix | macOS | Linux / Windows |

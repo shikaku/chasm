@@ -619,4 +619,5 @@ mod slash;
 mod stopping;
 mod tool_cards;
 mod turn_changes;
+mod vim_keys;
 mod watches;

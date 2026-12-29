@@ -115,6 +115,9 @@ pub struct Buffer {
     edits: Edits,
     /// The list marker a new line put in, and the revision it is of.
     auto_marker: Option<(u64, Range<usize>)>,
+    /// How many undo steps there were when the open group began; see
+    /// [`Buffer::begin_group`].
+    group: Option<usize>,
 }
 
 /// How the text changed since [`Buffer::take_edits`] was last called.
@@ -147,6 +150,7 @@ impl Buffer {
             revision: 0,
             edits: Edits::Each(Vec::new()),
             auto_marker: None,
+            group: None,
         }
     }
 
@@ -184,6 +188,7 @@ impl Buffer {
         self.marked = None;
         self.undo.clear();
         self.redo.clear();
+        self.group = self.group.map(|_| 0);
         self.last_edit = None;
         self.revision += 1;
         self.edits = Edits::Replaced;
@@ -639,7 +644,46 @@ impl Buffer {
         true
     }
 
+    /// Makes one undo step of the edits up to [`Buffer::end_group`]. Until
+    /// then each still undoes by itself. Does nothing in an open group.
+    pub fn begin_group(&mut self) {
+        if self.group.is_none() {
+            self.group = Some(self.undo.len());
+            self.last_edit = None;
+        }
+    }
+
+    /// Has the edits from here on be a group of their own, if one is open.
+    pub fn split_group(&mut self) {
+        if self.group.is_some() {
+            self.end_group();
+            self.begin_group();
+        }
+    }
+
+    pub fn end_group(&mut self) {
+        let Some(from) = self.group.take() else {
+            return;
+        };
+        self.last_edit = None;
+        let steps = self.undo.split_off(from.min(self.undo.len()));
+        let mut joins = false;
+        for step in steps {
+            match self.undo.last_mut().filter(|_| joins) {
+                // A marked step stays its own, for the host to hear of it.
+                Some(top) if top.mark.is_none() && step.mark.is_none() => {
+                    top.changes.extend(step.changes);
+                    top.after = step.after;
+                    top.kind = EditKind::Atomic;
+                }
+                _ => self.undo.push(step),
+            }
+            joins = true;
+        }
+    }
+
     fn finish_history_step(&mut self) {
+        self.group = self.group.map(|from| from.min(self.undo.len()));
         self.revision += 1;
         self.edits = Edits::Replaced;
         self.goal_x = None;

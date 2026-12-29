@@ -430,6 +430,23 @@ mod tests {
         })
     }
 
+    /// With Vim keys the Esc that leaves Insert mode starts no pair, and
+    /// one over a draft doesn't either.
+    #[gpui::test]
+    fn esc_esc_in_vim_s_normal_mode_opens_it_over_no_draft(cx: &mut TestAppContext) {
+        let (chat, mut cx) = chat_after(3, 1, cx);
+        let cx = &mut cx;
+        cx.update(|_, cx| cx.set_global(crate::keymap::VimPrompts(true)));
+        frames(cx);
+        cx.simulate_input("draft");
+        cx.simulate_keystrokes("escape escape escape");
+        assert!(!rewinding(&chat, cx), "over a draft");
+        cx.simulate_keystrokes("d d i escape escape");
+        assert!(!rewinding(&chat, cx), "one Esc left Insert mode");
+        cx.simulate_keystrokes("escape");
+        assert!(rewinding(&chat, cx));
+    }
+
     /// Esc closes the dock with nothing rewound and gives the keys back
     /// to the composer. It is the dock's own: it starts no Esc Esc, so
     /// one more Esc doesn't open the dock again, and two do.

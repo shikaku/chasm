@@ -436,6 +436,16 @@ const SIDEBAR: &[Group] = &[Group {
     ],
 }];
 
+const KEYS: &[Group] = &[Group {
+    title: None,
+    rows: &[row(
+        "composer.vim_mode",
+        "Vim mode",
+        "Edit prompts with Vim's modes and commands. Esc leaves Insert mode; in Normal mode it stops the agent.",
+        SWITCH,
+    )],
+}];
+
 const TERMINAL: &[Group] = &[
     Group {
         title: Some("Text and colours"),
@@ -672,7 +682,9 @@ impl Section {
             Self::Profiles => {
                 "Profiles separate your accounts, such as work and personal, within one Chasm. Each has its own harness sign-ins, credentials and project roots, and the sidebar shows the active profile's projects."
             }
-            Self::Keys => "The file's own bindings, over the built-in ones.",
+            Self::Keys => {
+                "How prompts are edited, and the file's own bindings over the built-in ones."
+            }
             Self::Commands => "Personal commands for the palette or a key, and popup sizes.",
             Self::Projects => {
                 "Where projects are found, what opens them and how worktrees are kept."
@@ -708,12 +720,33 @@ impl Section {
             Self::Terminal => TERMINAL,
             Self::Devices => DEVICES,
             Self::Sidebar => SIDEBAR,
+            Self::Keys => KEYS,
             _ => &[],
         }
     }
 
     fn rows(self) -> impl Iterator<Item = &'static Row> {
         self.groups().iter().flat_map(|group| group.rows)
+    }
+
+    /// The heading of the settings it lists, where rows stand before them.
+    fn listed_title(self) -> Option<&'static str> {
+        match self {
+            Self::Agents => Some("Agent presets"),
+            Self::Keys => Some("Key bindings"),
+            _ => None,
+        }
+    }
+
+    /// Whether what it lists stands after all of its rows: Agents has it
+    /// between them.
+    fn lists_last(self) -> bool {
+        match self {
+            // They aren't kept in the config file.
+            Self::Servers => false,
+            Self::Keys => true,
+            _ => self.groups().is_empty(),
+        }
     }
 
     /// The settings a section lists as they are in force, after its rows.
@@ -1523,11 +1556,7 @@ impl SettingsPage {
                 d.child(self.status_bar(config, away, cx))
             })
             .children(groups)
-            .when(
-                // Servers aren't kept in the config file.
-                section.groups().is_empty() && section != Section::Servers,
-                |d| d.child(self.listed(config, cx)),
-            )
+            .when(section.lists_last(), |d| d.child(self.listed(config, cx)))
     }
 
     /// The settings the section lists as they are in force, with the way
@@ -1537,7 +1566,7 @@ impl SettingsPage {
         let listed: Vec<&Setting> = (config.settings.iter())
             .filter(|s| section.lists(s))
             .collect();
-        let title = (section == Section::Agents).then_some("Agent presets");
+        let title = section.listed_title();
         let line = (listed.iter())
             .filter(|s| s.source != Source::Default)
             .find_map(|s| s.line);
@@ -3795,6 +3824,7 @@ mod tests {
             light_theme: cfg.ui.light_theme,
             dark_theme: cfg.ui.dark_theme,
             text_size: cfg.ui.text_size,
+            vim_mode: cfg.composer.vim_mode,
             cursor_blink: cfg.terminal.cursor_blink,
             option_as_meta: cfg.terminal.option_as_meta,
             copy_on_select: cfg.terminal.copy_on_select,

@@ -506,3 +506,35 @@ fn a_new_terminal_shows_before_it_is_there(cx: &mut TestAppContext) {
     assert_eq!(shell.read_with(cx, |s, _| s.stage()), None);
     assert!(cx.debug_bounds("tab-opening").is_none());
 }
+
+#[gpui::test]
+fn vim_keys_go_on_in_the_new_chat_as_they_were(cx: &mut TestAppContext) {
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
+    let config = || {
+        let mut config = super::tests::theme_app_config(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        config.vim_mode = true;
+        Some(config)
+    };
+    shell.update(cx, |s, cx| s.new_agent(cx));
+    // The setting comes to a composer that is there already.
+    let (_, old) = placement(cx);
+    configured_workspace(cx, old, config());
+    cx.simulate_input("one two");
+    cx.simulate_keystrokes("escape b x");
+    assert_eq!(ahead(&shell, cx).unwrap(), "one wo");
+    let action = last(cx, is_place);
+    rows(cx, vec![agent(NEW, SessionStatus::New {})]);
+    configured_workspace(cx, both(false), config());
+    ack(cx, action, placed());
+    cx.run_until_parked_with_frame();
+    serve_chats(cx);
+    new_chat_has_keys(&shell, cx);
+    // Still a command, and where the caret was.
+    cx.simulate_keystrokes("x");
+    assert_eq!(draft(&shell, cx, NEW), "one o");
+}

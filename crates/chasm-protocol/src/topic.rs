@@ -205,6 +205,9 @@ pub struct AppConfig {
     pub dark_theme: chasm_model::config::ThemeId,
     /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
     pub text_size: u8,
+    /// `composer.vim_mode`, whether prompts are edited with Vim keys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vim_mode: bool,
     /// `terminal.cursor_blink`, whether a focused terminal's cursor blinks
     /// when its program hasn't asked for a blinking one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -147,6 +147,15 @@ pub(super) fn done(created: Option<Created>) -> ActResult {
 }
 
 pub(super) fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
+    configured_workspace(cx, layout, None);
+}
+
+/// [`workspace`], with `config` as the app's config.
+pub(super) fn configured_workspace(
+    cx: &mut VisualTestContext,
+    layout: WorktreeLayout,
+    config: Option<chasm_protocol::AppConfig>,
+) {
     let rev = layout.rev;
     let selected = WorkspaceSelection {
         rev,
@@ -161,7 +170,15 @@ pub(super) fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
         hub.state()
             .snapshots(hub.handle(&Topic::Workspace {}).unwrap())
     });
-    let events = workspace_events_for_profile(cx, seq, rows, Some("work".into()));
+    let mut events = workspace_events_for_profile(cx, seq, rows, Some("work".into()));
+    for event in &mut events {
+        if let chasm_client::Event::Topic { msg, .. } = event
+            && let chasm_protocol::ServerMsg::Snapshot { body, .. } = msg
+            && let chasm_protocol::TopicSnapshot::Workspace { config: sent, .. } = body
+        {
+            *sent = config.clone().map(Box::new);
+        }
+    }
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
     cx.run_until_parked_with_frame();
 }

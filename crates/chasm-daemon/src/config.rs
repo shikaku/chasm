@@ -201,6 +201,7 @@ impl Settings {
             light_theme: current.config.ui.light_theme,
             dark_theme: current.config.ui.dark_theme,
             text_size: current.config.ui.text_size,
+            vim_mode: current.config.composer.vim_mode,
             cursor_blink: current.config.terminal.cursor_blink,
             option_as_meta: current.config.terminal.option_as_meta,
             copy_on_select: current.config.terminal.copy_on_select,

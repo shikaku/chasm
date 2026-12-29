@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, Hsla, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, UTF16Selection, Window,
-    actions, anchored, deferred, div, font, prelude::*, px, rgb, rgba,
+    EventEmitter, FocusHandle, Focusable, Font, Hsla, KeyBinding, KeyContext, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    SharedString, UTF16Selection, Window, actions, anchored, deferred, div, font, prelude::*, px,
+    rgb, rgba,
 };
 
 type PasteHandler = Rc<dyn Fn(&mut ClipboardItem, &mut Window, &mut App) -> bool>;
@@ -95,6 +96,7 @@ use crate::chips::{self, Chip};
 use crate::element::{EditorElement, Layout};
 use crate::movement::RowGeometry;
 use crate::movement::{Granularity, drag_selection, is_word};
+use crate::vim::{Did, Target, Vim, VimMode};
 
 actions!(
     editor,
@@ -140,6 +142,11 @@ actions!(
         Redo,
         ShowCharacterPalette,
         DismissMenu,
+        /// Escape for Vim keys: leaves Insert or Visual mode, or drops a
+        /// half-typed command. It passes on if there was none.
+        VimEscape,
+        /// Enter in Visual mode: the selection goes on a line down.
+        VimDown,
     ]
 );
 
@@ -147,6 +154,10 @@ actions!(
 actions!(editor, [PastePrimary]);
 
 const KEY_CONTEXT: &str = "Editor";
+/// In the editor's key context while it has Vim keys, and in its Visual
+/// modes, for a host to bind [`VimEscape`] and [`VimDown`] in.
+const VIM_CONTEXT: &str = "vim";
+const VIM_VISUAL_CONTEXT: &str = "vim_visual";
 /// Binds the platform text-editing shortcuts. Call once at startup.
 pub fn init(cx: &mut App) {
     cx.bind_keys(bindings());
@@ -324,6 +335,8 @@ pub enum EditorEvent {
     Undone(u64),
     /// An edit [`Editor::paste_text_marked`] made was redone, by its mark.
     Redone(u64),
+    /// Vim's `j`, or `k` going `back`, had no line to go to.
+    VimEdge { back: bool },
 }
 
 /// Fonts, colours and metrics. The default is the light draft editor.
@@ -466,6 +479,8 @@ pub struct Editor {
     pub(crate) reveal: Option<Range<usize>>,
     /// Placeholder text drawn in `style.faint` when empty and not composing.
     pub(crate) placeholder: Option<SharedString>,
+    /// Its Vim keys, if it has them; see [`Editor::set_vim`].
+    vim: Option<Vim>,
 }
 
 /// Builds the view of a chip's tooltip from its text and the chip's
@@ -565,6 +580,7 @@ impl Editor {
             reported_head: 0,
             reveal: None,
             placeholder: None,
+            vim: None,
         }
     }
 
@@ -664,6 +680,7 @@ impl Editor {
 
     /// Loads `text` with an empty undo history and the caret at the start.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.forget_vim_insert();
         self.buffer.set_text(text);
         self.scroll_y = Pixels::ZERO;
         self.after_change(None, false, cx);
@@ -745,7 +762,11 @@ impl Editor {
     /// Replaces the whole text as one undo step, keeping the selection where
     /// the text around it is unchanged. Applies in read-only mode too.
     pub fn replace_all(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.forget_vim_insert();
+        // What was typed before and after it undoes apart from it.
+        self.buffer.split_group();
         self.buffer.replace_all(text);
+        self.buffer.split_group();
         self.after_change(None, false, cx);
     }
 
@@ -1054,6 +1075,15 @@ impl Editor {
         if edited {
             self.extra_selections.clear();
         }
+        if let Some(vim) = &mut self.vim {
+            let chips = match &self.chips {
+                Some(c) if c.revision == revision => {
+                    c.list.iter().map(|c| c.range.clone()).collect()
+                }
+                _ => self.held.clone(),
+            };
+            vim.settle(&mut self.buffer, &chips, edited);
+        }
         let selection = self.selected_range();
         let selection_changed = selection != self.reported_selection;
         let extra_changed = self.extra_selections != self.reported_extra_selections;
@@ -1178,6 +1208,226 @@ impl Editor {
         true
     }
 
+    /// Gives the editor Vim keys, starting in Insert mode, or takes them
+    /// away.
+    pub fn set_vim(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.vim.is_some() {
+            return;
+        }
+        self.buffer.end_group();
+        self.vim = on.then(Vim::default);
+        self.reset_blink();
+        cx.notify();
+    }
+
+    /// Goes on in the mode another editor's Vim keys were in, of whose text
+    /// this one's is a copy. A selection isn't carried over, so its modes
+    /// are Normal here.
+    pub fn go_on_in(&mut self, mode: Option<VimMode>, cx: &mut Context<Self>) {
+        if matches!(mode, None | Some(VimMode::Insert)) || self.vim_mode() != Some(VimMode::Insert)
+        {
+            return;
+        }
+        let at = self.buffer.selection();
+        self.with_vim(Vim::escape);
+        // Escape goes back a character; the caret is where it was put.
+        self.buffer.set_selection(at);
+        self.after_change(None, true, cx);
+    }
+
+    /// The mode of its Vim keys; `None` without them.
+    pub fn vim_mode(&self) -> Option<VimMode> {
+        self.vim.as_ref().map(Vim::mode)
+    }
+
+    /// Whether keys are Vim commands now, not text.
+    fn vim_commands(&self) -> bool {
+        self.vim.as_ref().is_some_and(Vim::commands)
+    }
+
+    /// Goes from Vim's other modes to Insert mode, with the caret after the
+    /// character it was on. Call it before putting in text for the user at
+    /// the caret, and before reading where that is.
+    pub fn start_typing(&mut self, cx: &mut Context<Self>) {
+        if self.vim_commands() {
+            self.with_vim(Vim::start_typing);
+            self.after_change(None, true, cx);
+        }
+    }
+
+    /// Tells the Vim keys that the text is about to be another.
+    fn forget_vim_insert(&mut self) {
+        if let Some(vim) = &mut self.vim {
+            vim.forget_insert();
+        }
+    }
+
+    /// Where a paste in Vim's Normal mode goes, as in Claude Code: before
+    /// the caret's character, but after a line's last one, past which the
+    /// caret can't go.
+    fn vim_paste_place(&mut self) {
+        if self.vim_mode() != Some(VimMode::Normal) {
+            return;
+        }
+        if let Some(block) = self.block_caret()
+            && !block.is_empty()
+            && (self.buffer.text()[block.end..].is_empty()
+                || self.buffer.text()[block.end..].starts_with('\n'))
+        {
+            self.buffer.set_selection(Selection::caret(block.end));
+        }
+    }
+
+    /// The character Vim's block caret is on; `None` when it is a bar.
+    pub(crate) fn block_caret(&self) -> Option<Range<usize>> {
+        let vim = self.vim.as_ref()?;
+        vim.block(&self.buffer, &self.chip_ranges())
+    }
+
+    fn key_context(&self) -> KeyContext {
+        let mut context = KeyContext::default();
+        context.add(KEY_CONTEXT);
+        if let Some(vim) = &self.vim {
+            context.add(VIM_CONTEXT);
+            if vim.is_visual() {
+                context.add(VIM_VISUAL_CONTEXT);
+            }
+        }
+        context
+    }
+
+    /// Runs `f` with the Vim keys, if it has them, on its text.
+    fn with_vim<T>(&mut self, f: impl FnOnce(&mut Vim, &mut Target) -> T) -> Option<T> {
+        let chips = self.chip_ranges();
+        let vim = self.vim.as_mut()?;
+        let mut target = Target {
+            buffer: &mut self.buffer,
+            chips,
+            held: &self.held,
+            pasted: Vec::new(),
+        };
+        let done = f(vim, &mut target);
+        self.pasted_chips = target.pasted;
+        Some(done)
+    }
+
+    fn vim_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || !self.vim_commands() {
+            return;
+        }
+        let Some((key, typed)) = vim_chars(&event.keystroke, cfg!(target_os = "macos")) else {
+            return;
+        };
+        cx.stop_propagation();
+        self.vim_key(key, typed, window, cx);
+    }
+
+    fn vim_key(&mut self, key: char, typed: char, window: &mut Window, cx: &mut Context<Self>) {
+        self.vim_run(|vim, target| vim.key(key, typed, target), window, cx);
+    }
+
+    fn vim_run(
+        &mut self,
+        key: impl FnOnce(&mut Vim, &mut Target) -> Did,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(did) = self.with_vim(key) else {
+            return;
+        };
+        self.after_change(Some(window), true, cx);
+        match did {
+            Did::Done => {}
+            Did::Rows(delta) => self.vim_rows(delta, window, cx),
+            Did::Edge { back } => cx.emit(EditorEvent::VimEdge { back }),
+            Did::Undo(count) => {
+                for _ in 0..count {
+                    if !self.history_step(Some(window), cx, true) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Moves Vim's caret by visual rows.
+    fn vim_rows(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(vim), Some(layout)) = (&self.vim, self.layout.clone()) else {
+            return;
+        };
+        let from = vim.caret(&self.buffer);
+        let goal = self.buffer.goal_x;
+        self.buffer.set_selection(Selection::caret(from));
+        self.buffer.goal_x = goal;
+        self.buffer.move_vertically(&*layout, delta, false);
+        let goal = self.buffer.goal_x;
+        self.with_vim(Vim::moved_by_rows);
+        self.buffer.goal_x = goal;
+        self.after_change(Some(window), true, cx);
+    }
+
+    /// Whether Vim keys take the editing or movement key of `action`, which
+    /// is a command outside Insert mode.
+    fn vim_takes(
+        &mut self,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // The action itself leaves a read-only text as it is.
+        if self.read_only {
+            return false;
+        }
+        let Some(vim) = self.vim.as_mut().filter(|vim| vim.commands()) else {
+            return false;
+        };
+        // Tab, and a key that is no character where one is waited for.
+        if action.partial_eq(&Tab) || vim.waits_for_char() {
+            vim.cancel_pending();
+            return true;
+        }
+        let rows = [(&Up as &dyn Action, -1), (&Down, 1)];
+        if let Some((_, delta)) = rows.iter().find(|(a, _)| action.partial_eq(*a)) {
+            vim.cancel_pending();
+            self.vim_rows(*delta, window, cx);
+            return true;
+        }
+        let keys: [(&dyn Action, char); 8] = [
+            (&Backspace, 'h'),
+            (&Delete, 'x'),
+            (&Left, 'h'),
+            (&Right, 'l'),
+            (&WordLeft, 'b'),
+            (&WordRight, 'w'),
+            (&LineStart, '0'),
+            (&LineEnd, '$'),
+        ];
+        let Some((_, key)) = keys.iter().find(|(a, _)| action.partial_eq(*a)) else {
+            return false;
+        };
+        // `0` typed after a count is a digit of it.
+        if *key == '0' {
+            vim.cancel_pending();
+        }
+        self.vim_key(*key, *key, window, cx);
+        true
+    }
+
+    fn vim_escape(&mut self, _: &VimEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss(window, cx) {
+            return;
+        }
+        if self.read_only {
+            // A count would repeat what was typed.
+            self.forget_vim_insert();
+        }
+        if self.with_vim(|vim, target| vim.escape(target)) == Some(true) {
+            self.after_change(Some(window), true, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn page_rows(&self) -> isize {
         self.layout.as_ref().map_or(1, |layout| {
             ((layout.bounds.size.height / layout.line_height) as isize - 1).max(1)
@@ -1279,6 +1529,7 @@ impl Editor {
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only && !text.is_empty() {
             let text = normalize_line_endings(text);
+            self.vim_paste_place();
             let start = self.selected_range().start;
             self.pasted_chips = (self.chips_in_paste(&text, cx).into_iter())
                 .map(|r| start + r.start..start + r.end)
@@ -1741,7 +1992,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         // macOS delivers typed text here even when input is not accepted.
-        if self.read_only {
+        if self.read_only || self.vim_commands() {
             return;
         }
         crate::timing::input(cx.entity_id());
@@ -1759,7 +2010,7 @@ impl EntityInputHandler for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.read_only || self.vim_commands() {
             return;
         }
         let range = range_utf16.map(|r| self.range_from_utf16(&r));
@@ -1826,7 +2077,7 @@ impl EntityInputHandler for Editor {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        !self.read_only
+        !self.read_only && !self.vim_commands()
     }
 }
 
@@ -1838,13 +2089,24 @@ impl Render for Editor {
             .id("editor")
             .relative()
             .size_full()
-            .key_context(KEY_CONTEXT)
+            .key_context(self.key_context())
+            .on_key_down(cx.listener(Self::vim_key_down))
+            .on_action(cx.listener(Self::vim_escape))
+            .on_action(cx.listener(|this, _: &VimDown, window, cx| {
+                this.vim_run(Vim::enter, window, cx);
+            }))
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|this, _: &Backspace, window, cx| {
+                if this.vim_takes(&Backspace, window, cx) {
+                    return;
+                }
                 this.delete_by(false, Buffer::backspace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
+                if this.vim_takes(&Delete, window, cx) {
+                    return;
+                }
                 this.delete_by(true, Buffer::delete_forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteWordLeft, window, cx| {
@@ -1861,6 +2123,9 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Tab, window, cx| {
+                if this.vim_takes(&Tab, window, cx) {
+                    return;
+                }
                 this.user_edit(window, cx, Buffer::tab);
             }))
             .on_action(cx.listener(|this, _: &Indent, window, cx| {
@@ -1896,9 +2161,15 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Left, window, cx| {
+                if this.vim_takes(&Left, window, cx) {
+                    return;
+                }
                 this.movement(window, cx, |b| b.move_left(false));
             }))
             .on_action(cx.listener(|this, _: &Right, window, cx| {
+                if this.vim_takes(&Right, window, cx) {
+                    return;
+                }
                 this.movement(window, cx, |b| b.move_right(false));
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
@@ -1908,9 +2179,15 @@ impl Render for Editor {
                 this.movement(window, cx, |b| b.move_right(true));
             }))
             .on_action(cx.listener(|this, _: &WordLeft, window, cx| {
+                if this.vim_takes(&WordLeft, window, cx) {
+                    return;
+                }
                 this.movement(window, cx, |b| b.move_word_left(false));
             }))
             .on_action(cx.listener(|this, _: &WordRight, window, cx| {
+                if this.vim_takes(&WordRight, window, cx) {
+                    return;
+                }
                 this.movement(window, cx, |b| b.move_word_right(false));
             }))
             .on_action(cx.listener(|this, _: &SelectWordLeft, window, cx| {
@@ -1932,9 +2209,15 @@ impl Render for Editor {
                 this.movement(window, cx, |b| b.move_to_end(true));
             }))
             .on_action(cx.listener(|this, _: &Up, window, cx| {
+                if this.vim_takes(&Up, window, cx) {
+                    return;
+                }
                 this.row_movement(window, cx, |b, rows| b.move_vertically(rows, -1, false));
             }))
             .on_action(cx.listener(|this, _: &Down, window, cx| {
+                if this.vim_takes(&Down, window, cx) {
+                    return;
+                }
                 this.row_movement(window, cx, |b, rows| b.move_vertically(rows, 1, false));
             }))
             .on_action(cx.listener(|this, _: &SelectUp, window, cx| {
@@ -1944,9 +2227,15 @@ impl Render for Editor {
                 this.row_movement(window, cx, |b, rows| b.move_vertically(rows, 1, true));
             }))
             .on_action(cx.listener(|this, _: &LineStart, window, cx| {
+                if this.vim_takes(&LineStart, window, cx) {
+                    return;
+                }
                 this.row_movement(window, cx, |b, rows| b.move_to_row_start(rows, false));
             }))
             .on_action(cx.listener(|this, _: &LineEnd, window, cx| {
+                if this.vim_takes(&LineEnd, window, cx) {
+                    return;
+                }
                 this.row_movement(window, cx, |b, rows| b.move_to_row_end(rows, false));
             }))
             .on_action(cx.listener(|this, _: &SelectLineStart, window, cx| {
@@ -1987,6 +2276,40 @@ impl Render for Editor {
         .children(chip_tips)
         .children(context_menu)
     }
+}
+
+/// The command character of `key`, and the one it types. On a layout whose
+/// letters aren't Latin gpui names the key as on a Latin one.
+fn vim_chars(key: &gpui::Keystroke, macos: bool) -> Option<(char, char)> {
+    let m = key.modifiers;
+    // Windows reports AltGr as both, with what it types.
+    let alt_gr = !macos && m.control && m.alt;
+    if m.platform || m.function || (m.control && !alt_gr) {
+        return None;
+    }
+    let only = |text: &str| {
+        let mut chars = text.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    };
+    let typed = key.key_char.as_deref().and_then(only);
+    // Some layouts have brackets and the like on Option or AltGr. Alt
+    // elsewhere types nothing, though gpui may say what the key would.
+    if m.alt {
+        return typed
+            .filter(|_| macos || alt_gr)
+            .filter(char::is_ascii_graphic)
+            .map(|c| (c, c));
+    }
+    let named = match key.key.as_str() {
+        "space" => ' ',
+        name => only(name)?,
+    };
+    let named = if m.shift {
+        named.to_ascii_uppercase()
+    } else {
+        named
+    };
+    Some((named, typed.unwrap_or(named)))
 }
 
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {

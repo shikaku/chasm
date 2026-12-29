@@ -1297,7 +1297,10 @@ impl ChatView {
     /// draft is kept as any edit's is.
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editor.clone();
-        editor.update(cx, |editor, cx| editor.paste_text(text, window, cx));
+        editor.update(cx, |editor, cx| {
+            editor.start_typing(cx);
+            editor.paste_text(text, window, cx)
+        });
         let focus = editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
     }
@@ -1306,6 +1309,7 @@ impl ChatView {
     /// [`ChatView::insert_text`] inserts, a space on either side where
     /// the text would otherwise run into it.
     pub fn insert_mention(&mut self, mention: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.start_typing(cx));
         let mention = self.set_apart(mention, cx);
         self.insert_text(&mention, window, cx);
     }

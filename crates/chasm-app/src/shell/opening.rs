@@ -931,7 +931,7 @@ impl Shell {
                 view.update(cx, |view, cx| view.unsend(cx));
             }
         }
-        let (mut typed, caret) = view.update(cx, |view, cx| view.take_rest(cx));
+        let (mut typed, caret, vim) = view.update(cx, |view, cx| view.take_rest(cx));
         let fresh = actions
             .read(cx)
             .draft(session)
@@ -942,7 +942,7 @@ impl Shell {
         }
         self.add_to_draft(session, typed, cx);
         if let Some(chat) = &chat {
-            chat.update(cx, |chat, cx| chat.show_draft(caret, cx));
+            chat.update(cx, |chat, cx| chat.show_draft(caret, vim, cx));
         }
         self.focus_selected |= opening.has_keys();
         true

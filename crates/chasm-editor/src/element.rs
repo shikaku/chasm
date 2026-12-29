@@ -384,6 +384,7 @@ impl Element for EditorElement {
         // As in AppKit, an inactive window shows no caret and a gray selection.
         let focused = focus_handle.is_focused(window) && window.is_window_active();
         let caret_on = editor.caret_on;
+        let block = editor.block_caret();
         let read_only = editor.read_only;
         window.handle_input(
             &focus_handle,
@@ -438,6 +439,23 @@ impl Element for EditorElement {
                 }
             }
 
+            // Under the text, which stays legible on it. It doesn't blink:
+            // nothing else shows Normal mode.
+            if focused
+                && !read_only
+                && let Some(block) = &block
+            {
+                let caret = layout.caret_bounds(block.start, Affinity::Downstream);
+                let on = layout.range_rects(block.clone(), false).into_iter().next();
+                let width = (on.filter(|_| !block.is_empty()))
+                    .map_or(px(0.), |r| r.size.width)
+                    .max(style.font_size * 0.5);
+                window.paint_quad(fill(
+                    Bounds::new(caret.origin, size(width, caret.size.height)),
+                    style.caret.opacity(0.45),
+                ));
+            }
+
             for line in layout.lines.iter() {
                 let top = layout.origin.y + line.y;
                 let height = layout.line_height * (line.shaped.wrap_boundaries().len() + 1);
@@ -475,7 +493,7 @@ impl Element for EditorElement {
                 }
             }
 
-            if focused && selection.is_empty() && caret_on && !read_only {
+            if focused && selection.is_empty() && caret_on && !read_only && block.is_none() {
                 let caret = layout.caret_bounds(selection.head, selection.affinity);
                 window.paint_quad(fill(
                     Bounds::new(caret.origin, size(px(2.), caret.size.height)),

@@ -34,7 +34,7 @@
 use chasm_ui::tip::Beside as _;
 use std::path::{Path, PathBuf};
 
-use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_editor::{Editor, EditorEvent, EditorStyle, VimMode};
 use chasm_model::{ApprovalMode, Attachment, Harness};
 use chasm_protocol::{
     Action, FetchBody, FetchReq, GithubReference, LiveSnapshot, ProjectId, SendMode,
@@ -204,8 +204,23 @@ pub fn bind_fixed(cx: &mut App) {
 }
 
 /// Binds the completion menu's keys, and a picked chip's. After the
-/// composer's, so these win while the menu shows or a chip is picked.
+/// composer's, so these win while the menu shows or a chip is picked. The
+/// Vim keys' come first: Escape closes a menu before it leaves Insert mode.
 pub fn bind_menu(cx: &mut App) {
+    let vim = Some("Composer > (Editor && vim)");
+    cx.bind_keys([
+        KeyBinding::new("escape", chasm_editor::VimEscape, vim),
+        // The same key twice is Escape twice, which stops the turn, and not
+        // the editor's own `ctrl-[` off macOS, which takes out indentation.
+        KeyBinding::new("ctrl-[", gpui::NoAction, vim),
+        KeyBinding::new("ctrl-[", Stop, vim),
+        KeyBinding::new("ctrl-[", chasm_editor::VimEscape, vim),
+        KeyBinding::new(
+            "enter",
+            chasm_editor::VimDown,
+            Some("Composer > (Editor && vim_visual)"),
+        ),
+    ]);
     let picked = Some("ChipPicked > Editor");
     cx.bind_keys([
         KeyBinding::new("backspace", RemovePickedChip, picked),
@@ -425,6 +440,7 @@ impl ChatView {
             let mut editor = chasm_ui::theme::editor(&text, |_| editor_style(), cx);
             editor.set_read_only(mode != Mode::Active, cx);
             editor.continue_lists();
+            follow_vim_mode(&mut editor, cx);
             editor.set_chip_tooltip(|text, bounds, _, cx| {
                 let tip = crate::tooltip::text(text, cx);
                 chasm_ui::tip::beside(tip, Some(bounds), cx)
@@ -465,6 +481,10 @@ impl ChatView {
             match *event {
                 EditorEvent::Undone(mark) => this.unconvert(mark, cx),
                 EditorEvent::Redone(mark) => this.reconvert(mark, cx),
+                // Past the text's first or last line are other prompts.
+                EditorEvent::VimEdge { back } => {
+                    this.recall(back, cx);
+                }
                 EditorEvent::ChipMenu(ref range, at) => {
                     let mention = editor.read(cx).text()[range.clone()].to_owned();
                     this.mention_menu(&mention, at, cx);
@@ -575,6 +595,7 @@ impl ChatView {
                             .update(cx, |a, _| a.note_dropped(session, paths));
                     }
                     self.editor.update(cx, |e, cx| {
+                        e.start_typing(cx);
                         // Dropped files' mentions each start a word.
                         let before = &e.text()[..e.selected_range().start];
                         let text = match before.ends_with(|c: char| !c.is_whitespace()) {
@@ -593,8 +614,10 @@ impl ChatView {
                 {
                     for f in files {
                         if let attachments::Pending::Text(text) = f {
-                            self.editor
-                                .update(cx, |e, cx| e.paste_text(&text, window, cx));
+                            self.editor.update(cx, |e, cx| {
+                                e.start_typing(cx);
+                                e.paste_text(&text, window, cx)
+                            });
                         }
                     }
                 }
@@ -695,8 +718,11 @@ impl ChatView {
             self.close_menu(cx);
             return;
         }
-        // A recalled prompt opens no menu, so ↑ and ↓ go on walking.
+        // A recalled prompt opens no menu, so ↑ and ↓ go on walking. Nor
+        // does a word Vim's commands move through.
+        let types = matches!(editor.vim_mode(), None | Some(VimMode::Insert));
         let found = (self.mode == Mode::Active
+            && types
             && editor.extra_selections().is_empty()
             && !self.recall.showing(editor.text()))
         .then(|| completion::trigger(editor.text(), editor.selected_range()))
@@ -1694,8 +1720,10 @@ impl ChatView {
         (self.converted).insert(mark, Converted::Removed(attachment.clone(), ix));
         let handle = self.editor.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
-        self.editor
-            .update(cx, |e, cx| e.paste_text_marked(&text, mark, window, cx));
+        self.editor.update(cx, |e, cx| {
+            e.start_typing(cx);
+            e.paste_text_marked(&text, mark, window, cx)
+        });
         // The draft takes the text before it loses the chip, or it would
         // show its text without either.
         let (session, text) = (self.session, self.editor.read(cx).text().to_owned());
@@ -2060,6 +2088,15 @@ impl ChatView {
     /// last while a prompt shows. Whether it took the key. A first step
     /// back asks chasmd for the prompts, and is taken once they come.
     pub(super) fn recall_step(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let editor = self.editor.read(cx);
+        let edge = editor.extra_selections().is_empty()
+            && editor.selected_range().is_empty()
+            && editor.caret_on_edge_row(!back);
+        edge && self.recall(back, cx)
+    }
+
+    /// [`ChatView::recall_step`] wherever the caret is.
+    fn recall(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
         // An answer isn't a prompt, and an edit is of one: ↑ and ↓ move in
         // them.
         if self.mode != Mode::Active || self.answering.is_some() || self.editing.is_some() {
@@ -2068,10 +2105,7 @@ impl ChatView {
         let editor = self.editor.read(cx);
         let text = editor.text().to_owned();
         let selection = editor.selected_range();
-        let edge = editor.extra_selections().is_empty()
-            && selection.is_empty()
-            && editor.caret_on_edge_row(!back);
-        if !edge || (!back && !self.recall.showing(&text)) {
+        if !back && !self.recall.showing(&text) {
             return false;
         }
         if !self.recall.listed() {
@@ -2378,8 +2412,14 @@ impl ChatView {
     }
 
     /// Shows the draft [`Actions`] has, the caret at `caret` if it is
-    /// there.
-    pub fn show_draft(&mut self, caret: Option<usize>, cx: &mut Context<Self>) {
+    /// there, and goes on in the mode `vim` of the Vim keys it was typed
+    /// with.
+    pub fn show_draft(
+        &mut self,
+        caret: Option<usize>,
+        vim: Option<VimMode>,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_editor(cx);
         if let Some(at) = caret {
             self.editor.update(cx, |editor, cx| {
@@ -2388,11 +2428,13 @@ impl ChatView {
                 }
             });
         }
+        self.editor
+            .update(cx, |editor, cx| editor.go_on_in(vim, cx));
     }
 
     /// Sends the draft as the composer's Enter does; whether it went.
     pub fn send_draft(&mut self, mode: SendMode, cx: &mut Context<Self>) -> bool {
-        self.show_draft(None, cx);
+        self.show_draft(None, None, cx);
         self.send(mode, cx);
         self.composer_locked(cx)
             || self
@@ -2752,6 +2794,7 @@ impl ChatView {
             None
         };
         let placeholder_label = self.show_placeholder(answering.is_some(), follow_up, cx);
+        let vim_mode = vim_mode_label(&self.editor, cx);
         let squeeze = self.foot_squeeze(window, cx);
         // A create on its way took the agent's settings as they were.
         let settable = can_act && !self.launching();
@@ -2804,7 +2847,16 @@ impl ChatView {
                     self.effort_pill(settable, squeeze, cx),
                     self.speed_pill(settable, squeeze, cx),
                 ],
-                hint,
+                (vim_mode.is_some() || hint.is_some()).then(|| {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S14)
+                        .children(vim_mode)
+                        .children(hint)
+                        .into_any_element()
+                }),
                 foot_action,
                 self.foot_room.track(cx.entity_id()),
             ),
@@ -3453,8 +3505,13 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
 }
 
 /// The composer of a chat that isn't there yet: `text`, and in its foot
-/// what `files` it has.
-pub(super) fn waiting_box(text: AnyElement, files: Option<String>, focused: bool) -> Div {
+/// what `files` it has and the mode of its Vim keys.
+pub(super) fn waiting_box(
+    text: AnyElement,
+    files: Option<String>,
+    vim_mode: Option<AnyElement>,
+    focused: bool,
+) -> Div {
     let foot = div()
         .h(style::height::H30)
         .px(style::space::S14)
@@ -3462,7 +3519,8 @@ pub(super) fn waiting_box(text: AnyElement, files: Option<String>, focused: bool
         .items_center()
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .children(files.map(SharedString::from));
+        .child(div().flex_1().children(files.map(SharedString::from)))
+        .children(vim_mode);
     composer_box(text, foot).when(focused, |b| {
         b.border_color(style::accent()).child(chasm_ui::focus_ring(
             style::radius::R10,
@@ -3589,6 +3647,26 @@ fn foot(
                 .children(hint),
         )
         .child(action)
+}
+
+/// Gives `editor`, which prompts are written in, Vim keys while
+/// `composer.vim_mode` is on.
+pub(super) fn follow_vim_mode(editor: &mut Editor, cx: &mut Context<Editor>) {
+    editor.set_vim(keymap::VimPrompts::on(cx), cx);
+    cx.observe_global::<keymap::VimPrompts>(|editor, cx| {
+        editor.set_vim(keymap::VimPrompts::on(cx), cx);
+    })
+    .detach();
+}
+
+/// The mode the Vim keys of a prompt's `editor` are in, as Vim says it.
+pub(super) fn vim_mode_label(editor: &Entity<Editor>, cx: &App) -> Option<AnyElement> {
+    let mode = editor.read(cx).vim_mode().and_then(VimMode::label)?;
+    let label = div()
+        .flex_none()
+        .debug_selector(|| "vim-mode".to_owned())
+        .child(format!("-- {mode} --"));
+    Some(label.into_any_element())
 }
 
 /// The paperclip that opens the system's file picker; unless `live`, as a

@@ -86,6 +86,15 @@ On Linux, Chasm draws its own title bar buttons, border, rounded corners and sha
 
 Set `ui.theme` to a theme name or use `system` to switch between `ui.light_theme` and `ui.dark_theme` with the OS. All three settings accept built-in and custom themes. See [Themes](/themes/) for the built-in names and how to make your own.
 
+## Composer
+
+```yaml
+composer:
+  vim_mode: true             # default: false
+```
+
+`composer.vim_mode` edits prompts with [Vim keys](/keyboard-shortcuts/#vim-keys).
+
 ## Terminal
 
 Terminals inherit your app theme by default, or can mirror your existing Ghostty setup:

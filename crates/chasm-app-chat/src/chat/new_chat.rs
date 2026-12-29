@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use chasm_editor::Editor;
+use chasm_editor::{Editor, VimMode};
 use chasm_protocol::SendMode;
 use gpui::{
     App, Context, Entity, ExternalPaths, FocusHandle, Focusable, SharedString, Window, div,
@@ -58,9 +58,10 @@ impl NewChat {
     pub fn new(says: SharedString, once: bool, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| composer::editor_style(), cx));
         let this = cx.weak_entity();
-        editor.update(cx, |editor, _| {
+        editor.update(cx, |editor, cx| {
             editor.sync_placeholder("Write a prompt while it opens");
             editor.continue_lists();
+            composer::follow_vim_mode(editor, cx);
             editor.set_paste_handler(move |item, window, cx| {
                 let Some(intakes) = attachments::pasted(item, true) else {
                     return false;
@@ -124,8 +125,10 @@ impl NewChat {
                 Intake::Files(files) => self.files.extend(files),
                 Intake::Mentions { text, paths } => {
                     self.dropped.extend(paths);
-                    self.editor
-                        .update(cx, |e, cx| e.paste_text(&text, window, cx));
+                    self.editor.update(cx, |e, cx| {
+                        e.start_typing(cx);
+                        e.paste_text(&text, window, cx)
+                    });
                 }
             }
         }
@@ -190,10 +193,12 @@ impl NewChat {
         self.sent.push_front((Typed::default(), mode));
     }
 
-    /// What was typed since the last prompt sent, with the caret.
-    pub fn take_rest(&mut self, cx: &mut Context<Self>) -> (Typed, usize) {
-        let caret = self.editor.read(cx).selected_range().end;
-        (self.take_typed(cx), caret)
+    /// What was typed since the last prompt sent, with the caret and the
+    /// mode of its Vim keys.
+    pub fn take_rest(&mut self, cx: &mut Context<Self>) -> (Typed, usize, Option<VimMode>) {
+        let editor = self.editor.read(cx);
+        let (caret, vim) = (editor.selected_range().end, editor.vim_mode());
+        (self.take_typed(cx), caret, vim)
     }
 
     /// Makes the prompts sent and what follows them one text again, as
@@ -291,6 +296,7 @@ impl Render for NewChat {
             .child(composer::waiting_box(
                 self.editor.clone().into_any_element(),
                 files,
+                composer::vim_mode_label(&self.editor, cx),
                 focused,
             ))
             .into_any_element()

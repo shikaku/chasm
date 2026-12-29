@@ -25,7 +25,7 @@ impl ChatView {
         let key = &event.keystroke;
         if key.key == "tab" && !key.modifiers.modified() {
             cx.stop_propagation();
-            self.focus_composer_end(window, cx);
+            self.focus_composer_end(false, window, cx);
             return;
         }
         let Some(text) = typed(key) else {
@@ -38,7 +38,7 @@ impl ChatView {
             return;
         }
         cx.stop_propagation();
-        self.focus_composer_end(window, cx);
+        self.focus_composer_end(true, window, cx);
         self.editor
             .update(cx, |e, cx| e.replace_text_in_range(None, text, window, cx));
     }
@@ -80,12 +80,17 @@ impl ChatView {
             cx.propagate();
             return;
         }
-        self.focus_composer_end(window, cx);
+        self.focus_composer_end(true, window, cx);
         window.dispatch_action(paste, cx);
     }
 
-    fn focus_composer_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// For text the key goes on to type, `types`, Vim keys go to Insert
+    /// mode.
+    fn focus_composer_end(&mut self, types: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| {
+            if types {
+                e.start_typing(cx);
+            }
             let end = e.text().len();
             e.select_range(end..end, cx);
         });

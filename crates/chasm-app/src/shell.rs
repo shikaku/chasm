@@ -2255,6 +2255,8 @@ impl Shell {
                 c.inactive_pane_opacity
             }),
         );
+        let vim_prompts =
+            crate::keymap::VimPrompts(view.config.as_ref().is_some_and(|c| c.vim_mode));
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
         self.bar_layout = (view.config.as_ref())
             .map(|c| c.status_bar.clone())
@@ -2440,6 +2442,9 @@ impl Shell {
             if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings)
             {
                 cx.set_global(terminal_settings);
+            }
+            if cx.try_global::<crate::keymap::VimPrompts>() != Some(&vim_prompts) {
+                cx.set_global(vim_prompts);
             }
             if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
                 cx.set_global(inactive_pane_opacity);
@@ -8767,6 +8772,7 @@ pub(crate) mod tests {
             light_theme,
             dark_theme,
             text_size: chasm_config::Ui::DEFAULT_TEXT_SIZE,
+            vim_mode: false,
             cursor_blink: false,
             option_as_meta: false,
             copy_on_select: true,
